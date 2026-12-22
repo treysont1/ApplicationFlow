@@ -1,0 +1,189 @@
+# ApplicationFlow Database Schema
+
+## Scope
+
+This is a proposed initial relational model for the approved MVP, not a migration or a commitment to every optional field. It uses PostgreSQL through SQLAlchemy. Names and constraints may be adjusted to match the implementation conventions, while preserving the stated privacy, history, and idempotency requirements.
+
+Do not store email body content. Retain Gmail message ID and received timestamp for deduplication and processing provenance.
+
+## Entities
+
+### `users`
+
+Represents the personal account.
+
+Suggested attributes:
+
+- `id`
+- `email`
+- `created_at`
+- `updated_at`
+
+Relationship: one user has one connected Gmail identity in the MVP.
+
+### `oauth_accounts`
+
+Represents the user's Google authorization.
+
+Suggested attributes:
+
+- `id`
+- `user_id` → `users.id`
+- `provider`
+- `provider_account_id`
+- encrypted credential material and expiry metadata, as required by the chosen OAuth flow
+- granted scopes
+- `created_at`, `updated_at`
+
+Constraints:
+
+- Enforce one active Google identity per user for the MVP.
+- Never store credentials in plaintext or logs.
+
+Exact credential representation and key management remain implementation/security decisions.
+
+### `emails`
+
+Represents the minimal Gmail metadata retained after retrieval.
+
+Suggested attributes:
+
+- `id`
+- `oauth_account_id` → `oauth_accounts.id`
+- `gmail_message_id`
+- `received_at`
+- `created_at`
+
+Constraints:
+
+- Unique `(oauth_account_id, gmail_message_id)` for idempotent synchronization.
+- Do not add body, attachment, or full raw-message columns.
+
+The Gmail message ID and received timestamp are retained as agreed. Other message metadata should not be persisted unless a concrete product need is approved.
+
+### `companies`
+
+Represents a normalized company identity.
+
+Suggested attributes:
+
+- `id`
+- `name`
+- optional normalized lookup value
+- `created_at`, `updated_at`
+
+Relationship: one company can be associated with many applications.
+
+### `applications`
+
+Represents one application for one company, role, and internship period.
+
+Suggested attributes:
+
+- `id`
+- `user_id` → `users.id`
+- `company_id` → `companies.id`
+- role/title
+- internship period, if known
+- `created_at`, `updated_at`
+- optional review/data-quality fields
+
+The application identity is company + role + internship period. Add a uniqueness rule only when normalization and missing-value behavior are defined; an overly strict constraint could prevent legitimate repeat internships or ambiguous cases. Cases that cannot be reliably grouped should go to human review.
+
+### `application_events`
+
+Represents a recruiting event in an application's history.
+
+Suggested attributes:
+
+- `id`
+- `application_id` → `applications.id`
+- optional `email_id` → `emails.id`
+- event type
+- interview round number, nullable and applicable only to interview events
+- event occurrence timestamp
+- origin (`automatic` or `manual`)
+- confidence for automatically extracted events
+- optional reference to the event or classification being superseded
+- `created_at`, `updated_at`
+
+Initial event types:
+
+- `application_received`
+- `under_review`
+- `online_assessment`
+- `interview`
+- `rejected`
+- `offer`
+- `withdrawn`
+
+“Ghosted” is deferred and is not an event type. Rejection and withdrawal are terminal events; a later internship period or position is represented by a new application. Current status is derived from valid event history, not stored as a second authoritative value.
+
+The exact database constraint for interview round and rules for event ordering/supersession remain to be defined alongside service behavior.
+
+### Classification and human corrections
+
+The system must preserve both the AI result and a human correction, with the correction authoritative. This can be represented either as:
+
+1. A classification record with distinct immutable AI-output and human-correction fields plus provenance; or
+2. Separate classification and correction records linked to the email and, when applicable, application event.
+
+The specific representation should be chosen during implementation based on how reclassification and audit history are handled. In either case:
+
+- AI output must be schema-validated before persistence.
+- A correction must not destroy the original AI output.
+- Reprocessing must not silently replace a human decision.
+- Preserve model/prompt version metadata only if needed for reproducibility and without retaining email content.
+
+### `application_email_links` (only if needed)
+
+Use an explicit link table if one email can support multiple applications or if application association needs independent confidence/provenance.
+
+Suggested attributes:
+
+- `application_id` → `applications.id`
+- `email_id` → `emails.id`
+- link origin and confidence, if needed
+
+Unique `(application_id, email_id)`.
+
+If the domain guarantees exactly one application per email, a nullable application foreign key on the classification/event record may be simpler. Confirm the one-to-many/many-to-many rule before choosing.
+
+## Relationship summary
+
+```text
+users 1 --- 1 oauth_accounts
+users 1 --- many applications
+oauth_accounts 1 --- many emails
+companies 1 --- many applications
+applications 1 --- many application_events
+emails 1 --- many classification/review records (as history requires)
+emails many --- many applications (only if supported by product rules)
+```
+
+## Integrity and idempotency
+
+- Enforce unique Gmail message IDs within their connected account.
+- Use database transactions when storing a classification, linking it, and creating an event.
+- Ensure repeated sync or classification does not create duplicate events.
+- Make manual corrections durable and authoritative across reprocessing.
+- Use foreign keys and suitable deletion behavior; avoid deleting application history as an accidental side effect of disconnecting Gmail.
+- Keep current status derived from event history until a measured performance need justifies a cache.
+
+## Analytics semantics
+
+Conversion calculations use unique application counts, not email or event counts. Incomplete applications are excluded. The agreed metrics are:
+
+- Application-to-interview: applications with at least one interview divided by eligible applications.
+- Interview-to-offer: applications with an offer divided by applications with at least one interview.
+
+The definition of the date cohort (for example, application creation versus first application-received event) remains open. Any separate offer/rejection rates need explicit denominators before implementation.
+
+## Unresolved schema choices
+
+- Whether “incomplete” is modeled as a review/data-quality flag or an application lifecycle status.
+- Whether one email can relate to multiple applications.
+- Whether correction history needs a dedicated append-only table or fields in a classification record.
+- How to identify duplicates when company, role, or internship period is incomplete.
+- What metadata is necessary beyond Gmail message ID and received timestamp.
+- Event uniqueness, ordering, and supersession constraints.

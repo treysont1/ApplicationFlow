@@ -1,0 +1,54 @@
+# ApplicationFlow — Project Specification
+
+## Overview
+ApplicationFlow is a full-stack application that automatically identifies internship recruiting emails, tracks application progress, and visualizes recruiting outcomes through Sankey diagrams.
+
+## Core Features
+
+1. Email Integration
+   - Authenticate with Google OAuth.
+   - Retrieve emails through the Gmail API.
+   - Support read-only access.
+
+2. Email Classification
+   - Identify internship-related emails.
+   - Extract company, position, and recruiting event.
+   - Classify emails into predefined event categories.
+   - Support confidence scoring and manual verification.
+
+3. Application Management
+   - Group related emails into individual applications.
+   - Maintain application event histories.
+   - Track current application statuses.
+   - Support manual corrections.
+
+4. Analytics
+   - Generate Sankey diagrams showing application progression.
+   - Calculate application-to-interview and interview-to-offer conversion rates.
+   - Filter analytics by company, date, and application status.
+
+## Technical Stack
+- React + TypeScript
+- Python + Flask
+- PostgreSQL
+- SQLAlchemy
+- Gmail API
+- LLM structured extraction
+- Chart.js / Sankey visualization
+
+## Initial MVP
+The initial MVP should:
+1. Connect to Gmail.
+2. Retrieve relevant emails.
+3. Classify recruiting-related emails.
+4. Associate emails with applications.
+5. Display application statuses and history.
+6. Generate a Sankey diagram.
+
+## Engineering Priorities
+- Reliable email classification.
+- Idempotent email processing.
+- Secure OAuth token handling.
+- Well-tested backend services.
+- Clear separation of business logic and API routes.
+- Human verification for uncertain classifications.
