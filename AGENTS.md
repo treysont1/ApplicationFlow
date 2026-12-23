@@ -84,3 +84,18 @@ Do not introduce additional frameworks, services, or dependencies without a conc
 6. Run relevant checks, inspect the resulting diff, and report any checks that could not be run.
 7. Do not add a dependency or infrastructure component unless it is necessary and justified.
 8. Do not change Gmail permissions to include write access or retain email body content as a convenience.
+
+## Git and Version Control Guidelines
+
+- Never commit directly to `main`.
+- Create a feature branch for each substantial feature or development milestone.
+- Use descriptive branch names (e.g., feature/gmail-integration).
+- Do not commit without explicit user approval.
+- Before proposing commits, inspect all modified, deleted, and untracked files.
+- Group logically related changes into separate commits.
+- Use conventional commit messages (feat:, fix:, chore:, test:, docs:, refactor:).
+- Never commit credentials, API keys, OAuth tokens, .env files, or other sensitive information.
+- Before committing, review the staged diff.
+- Ensure relevant tests pass before proposing a commit.
+- Do not force-push or rewrite Git history without explicit approval.
+- Explain the proposed commit breakdown before executing commits.
