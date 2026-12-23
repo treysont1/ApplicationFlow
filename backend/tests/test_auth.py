@@ -14,6 +14,7 @@ from sqlalchemy.orm import Session, sessionmaker
 
 from app import Config, create_app
 from app.database import Base, create_session_factory
+from app.integrations.google.gmail import GmailAPIError
 from app.integrations.google.oauth import GoogleIdentity, GoogleOAuthGrant
 from app.models import OAuthAccount, User
 from app.security.tokens import TokenCipher
@@ -21,7 +22,13 @@ from app.services.auth import save_google_connection
 
 
 @pytest.fixture
-def oauth_client() -> Iterator[tuple[FlaskClient, Flask, sessionmaker[Session]]]:
+def oauth_client(
+    monkeypatch: pytest.MonkeyPatch,
+) -> Iterator[tuple[FlaskClient, Flask, sessionmaker[Session]]]:
+    monkeypatch.setattr(
+        "app.api.auth.GmailAdapter.get_profile_email",
+        lambda self: "mailbox@example.com",
+    )
     engine = create_engine("sqlite+pysqlite:///:memory:")
     Base.metadata.create_all(engine)
     session_factory = create_session_factory(engine)
@@ -46,7 +53,6 @@ def oauth_client() -> Iterator[tuple[FlaskClient, Flask, sessionmaker[Session]]]
 def _grant(refresh_token: str | None = "refresh-token") -> GoogleOAuthGrant:
     return GoogleOAuthGrant(
         identity=GoogleIdentity("google-subject", "person@example.com"),
-        gmail_email="mailbox@example.com",
         access_token="secret-access-token",
         refresh_token=refresh_token,
         access_token_expires_at=None,
@@ -118,6 +124,7 @@ def test_start_avoids_reconsent_for_an_existing_refresh_token(
         session_factory,
         token_cipher,
         _grant(),
+        "mailbox@example.com",
         None,
     )
     with client.session_transaction() as browser_session:
@@ -235,6 +242,44 @@ def test_callback_saves_connection_without_returning_tokens(
     assert TokenCipher(
         client.application.config["GOOGLE_TOKEN_ENCRYPTION_KEY"]
     ).decrypt(account.encrypted_access_token) == "secret-access-token"
+
+
+def test_callback_does_not_save_connection_when_gmail_profile_lookup_fails(
+    oauth_client: tuple[FlaskClient, Flask, sessionmaker[Session]],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    client, _, session_factory = oauth_client
+
+    def fail_profile_lookup(self: object) -> str:
+        raise GmailAPIError("gmail_permission_denied", 403)
+
+    monkeypatch.setattr(
+        "app.api.auth.GmailAdapter.get_profile_email",
+        fail_profile_lookup,
+    )
+    monkeypatch.setattr(
+        "app.api.auth.complete_google_authorization",
+        lambda *args: _grant(),
+    )
+    with client.session_transaction() as browser_session:
+        browser_session["google_oauth_transaction"] = {
+            "state": "valid-state",
+            "nonce": "valid-nonce",
+            "code_verifier": "code-verifier",
+            "created_at": int(time.time()),
+            "user_id": None,
+        }
+
+    response = client.get(
+        "/api/auth/google/callback?state=valid-state&code=authorization-code"
+    )
+
+    with session_factory() as db:
+        assert db.scalar(select(User)) is None
+        assert db.scalar(select(OAuthAccount)) is None
+    assert parse_qs(urlparse(response.headers["Location"]).query)["reason"] == [
+        "gmail_permission_denied"
+    ]
 
 
 def test_callback_cannot_replace_the_session_identity(

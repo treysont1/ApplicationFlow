@@ -11,6 +11,8 @@ from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session, sessionmaker
 
 from app.config import validate_google_oauth_settings
+from app.integrations.google.credentials import build_google_credentials
+from app.integrations.google.gmail import GmailAPIError, GmailAdapter
 from app.integrations.google.oauth import (
     GoogleOAuthError,
     build_authorization_url,
@@ -197,13 +199,24 @@ def google_callback() -> Response:
         session_factory = _session_factory()
         if session_factory is None:
             return _frontend_redirect("error", "database_not_configured")
+        credentials = build_google_credentials(
+            current_app.config,
+            grant.access_token,
+            grant.refresh_token,
+            grant.access_token_expires_at,
+            grant.granted_scopes,
+        )
+        gmail_email = GmailAdapter(credentials).get_profile_email()
         connection = save_google_connection(
             session_factory,
             token_cipher,
             grant,
+            gmail_email,
             expected_user_id,
         )
     except GoogleOAuthError as error:
+        return _frontend_redirect("error", error.code)
+    except GmailAPIError as error:
         return _frontend_redirect("error", error.code)
     except OAuthConnectionError as error:
         if error.code == "refresh_token_required":

@@ -5,14 +5,12 @@ from datetime import datetime, timezone
 
 from google.auth.exceptions import GoogleAuthError
 from google.auth.transport.requests import Request
-from google.oauth2.credentials import Credentials
 from google.oauth2.id_token import verify_oauth2_token
-from googleapiclient.discovery import build
-from googleapiclient.errors import Error as GoogleApiError
 from google_auth_oauthlib.flow import Flow
-from httplib2 import HttpLib2Error
 from oauthlib.oauth2.rfc6749.errors import OAuth2Error
 from requests.exceptions import RequestException
+
+from app.integrations.google.validation import is_valid_email_address
 
 
 GMAIL_READONLY_SCOPE = "https://www.googleapis.com/auth/gmail.readonly"
@@ -35,7 +33,6 @@ class GoogleIdentity:
 @dataclass(frozen=True)
 class GoogleOAuthGrant:
     identity: GoogleIdentity
-    gmail_email: str
     access_token: str = field(repr=False)
     refresh_token: str | None = field(repr=False)
     access_token_expires_at: datetime | None
@@ -114,7 +111,7 @@ def _verify_identity(
         raise GoogleOAuthError("invalid_nonce")
     if not isinstance(subject, str) or not subject or len(subject) > 255:
         raise GoogleOAuthError("invalid_identity")
-    if not isinstance(email, str) or not _is_valid_email(email):
+    if not isinstance(email, str) or not is_valid_email_address(email):
         raise GoogleOAuthError("invalid_identity")
     if claims.get("email_verified") is not True:
         raise GoogleOAuthError("unverified_email")
@@ -122,16 +119,7 @@ def _verify_identity(
     return GoogleIdentity(subject=subject, verified_email=email)
 
 
-def _is_valid_email(value: str) -> bool:
-    if len(value) > 320 or value.count("@") != 1 or not value.isprintable():
-        return False
-    local_part, domain = value.split("@")
-    return bool(local_part and domain) and not any(
-        character.isspace() for character in value
-    )
-
-
-def _normalize_scopes(granted_scopes: object) -> tuple[str, ...]:
+def normalize_granted_scopes(granted_scopes: object) -> tuple[str, ...]:
     if isinstance(granted_scopes, str):
         normalized = tuple(dict.fromkeys(granted_scopes.split()))
     elif isinstance(granted_scopes, Sequence) and all(
@@ -143,29 +131,16 @@ def _normalize_scopes(granted_scopes: object) -> tuple[str, ...]:
 
     if GMAIL_READONLY_SCOPE not in normalized:
         raise GoogleOAuthError("gmail_readonly_scope_required")
+    if any(
+        scope in {"https://mail.google.com", "https://mail.google.com/"}
+        or (
+            scope.startswith("https://www.googleapis.com/auth/gmail.")
+            and scope != GMAIL_READONLY_SCOPE
+        )
+        for scope in normalized
+    ):
+        raise GoogleOAuthError("unapproved_gmail_scope")
     return normalized
-
-
-def _gmail_profile_email(credentials: Credentials) -> str:
-    try:
-        service = build("gmail", "v1", credentials=credentials, cache_discovery=False)
-        profile = service.users().getProfile(
-            userId="me",
-            fields="emailAddress",
-        ).execute()
-    except (
-        GoogleApiError,
-        GoogleAuthError,
-        HttpLib2Error,
-        RequestException,
-        ValueError,
-    ) as error:
-        raise GoogleOAuthError("gmail_profile_unavailable") from error
-
-    email = profile.get("emailAddress") if isinstance(profile, Mapping) else None
-    if not isinstance(email, str) or not _is_valid_email(email):
-        raise GoogleOAuthError("invalid_gmail_profile")
-    return email
 
 
 def complete_google_authorization(
@@ -194,8 +169,7 @@ def complete_google_authorization(
         str(config["GOOGLE_CLIENT_ID"]),
         nonce,
     )
-    granted_scopes = _normalize_scopes(credentials.granted_scopes)
-    gmail_email = _gmail_profile_email(credentials)
+    granted_scopes = normalize_granted_scopes(credentials.granted_scopes)
     expiry = credentials.expiry
     if expiry is not None and expiry.tzinfo is None:
         expiry = expiry.replace(tzinfo=timezone.utc)
@@ -205,7 +179,6 @@ def complete_google_authorization(
 
     return GoogleOAuthGrant(
         identity=identity,
-        gmail_email=gmail_email,
         access_token=access_token,
         refresh_token=refresh_token,
         access_token_expires_at=expiry,

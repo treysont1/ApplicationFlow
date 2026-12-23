@@ -71,19 +71,6 @@ def _mock_authorization_dependencies(
         def fetch_token(self, **kwargs: str) -> None:
             assert "code=authorization-code" in kwargs["authorization_response"]
 
-    class FakeProfile:
-        def execute(self) -> dict[str, str]:
-            return {"emailAddress": "primary-mailbox@example.com"}
-
-    class FakeUsers:
-        def getProfile(self, **kwargs: str) -> FakeProfile:
-            assert kwargs == {"userId": "me", "fields": "emailAddress"}
-            return FakeProfile()
-
-    class FakeService:
-        def users(self) -> FakeUsers:
-            return FakeUsers()
-
     identity_claims = claims or {
         "nonce": "expected-nonce",
         "sub": "google-subject",
@@ -91,17 +78,15 @@ def _mock_authorization_dependencies(
         "email_verified": True,
     }
     monkeypatch.setattr(oauth, "create_google_flow", lambda *args: FakeFlow())
-
     def verify_identity_token(token: str, request: object, audience: str) -> dict[str, object]:
         assert token == "id-token"
         assert audience == "client-id"
         return identity_claims
 
     monkeypatch.setattr(oauth, "verify_oauth2_token", verify_identity_token)
-    monkeypatch.setattr(oauth, "build", lambda *args, **kwargs: FakeService())
 
 
-def test_complete_authorization_validates_identity_and_stores_gmail_profile_separately(
+def test_complete_authorization_validates_identity_and_granted_scopes(
     monkeypatch: pytest.MonkeyPatch,
     oauth_config: dict[str, str],
 ) -> None:
@@ -117,7 +102,6 @@ def test_complete_authorization_validates_identity_and_stores_gmail_profile_sepa
 
     assert grant.identity.subject == "google-subject"
     assert grant.identity.verified_email == "oidc-alias@example.com"
-    assert grant.gmail_email == "primary-mailbox@example.com"
     assert grant.granted_scopes == ("openid", "email", oauth.GMAIL_READONLY_SCOPE)
     assert grant.access_token == "access-token"
     assert "access-token" not in repr(grant)
@@ -213,3 +197,33 @@ def test_complete_authorization_does_not_infer_granted_scope_from_requested_scop
         )
 
     assert error.value.code == "invalid_granted_scopes"
+
+
+@pytest.mark.parametrize(
+    "scope",
+    [
+        "https://www.googleapis.com/auth/gmail.modify",
+        "https://www.googleapis.com/auth/gmail.metadata",
+        "https://mail.google.com/",
+    ],
+)
+def test_complete_authorization_rejects_unapproved_gmail_scopes(
+    monkeypatch: pytest.MonkeyPatch,
+    oauth_config: dict[str, str],
+    scope: str,
+) -> None:
+    _mock_authorization_dependencies(
+        monkeypatch,
+        scopes=f"openid email {oauth.GMAIL_READONLY_SCOPE} {scope}",
+    )
+
+    with pytest.raises(oauth.GoogleOAuthError) as error:
+        oauth.complete_google_authorization(
+            oauth_config,
+            "expected-state",
+            "expected-nonce",
+            "code-verifier",
+            "http://localhost:5000/api/auth/google/callback?state=expected-state&code=authorization-code",
+        )
+
+    assert error.value.code == "unapproved_gmail_scope"

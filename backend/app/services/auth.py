@@ -26,6 +26,7 @@ def save_google_connection(
     session_factory: sessionmaker[Session],
     token_cipher: TokenCipher,
     grant: GoogleOAuthGrant,
+    gmail_email: str,
     expected_user_id: uuid.UUID | None,
 ) -> SavedGoogleConnection:
     try:
@@ -57,7 +58,7 @@ def save_google_connection(
                         raise OAuthConnectionError("refresh_token_required")
                     account = OAuthAccount(
                         user_id=user.id,
-                        gmail_email=grant.gmail_email,
+                        gmail_email=gmail_email,
                         granted_scopes=list(grant.granted_scopes),
                         encrypted_access_token=token_cipher.encrypt(grant.access_token),
                         encrypted_refresh_token=token_cipher.encrypt(grant.refresh_token),
@@ -66,7 +67,7 @@ def save_google_connection(
                     )
                     db.add(account)
                 else:
-                    account.gmail_email = grant.gmail_email
+                    account.gmail_email = gmail_email
                     account.granted_scopes = list(grant.granted_scopes)
                     account.encrypted_access_token = token_cipher.encrypt(grant.access_token)
                     if grant.refresh_token:

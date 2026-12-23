@@ -32,7 +32,6 @@ def _grant(refresh_token: str | None = "refresh-token") -> GoogleOAuthGrant:
             subject="google-subject",
             verified_email="oidc-email@example.com",
         ),
-        gmail_email="gmail-profile@example.com",
         access_token="access-token",
         refresh_token=refresh_token,
         access_token_expires_at=datetime(2026, 12, 22, tzinfo=UTC),
@@ -48,6 +47,7 @@ def test_save_google_connection_persists_encrypted_tokens_and_separate_emails(
         session_factory,
         token_cipher,
         _grant(),
+        "gmail-profile@example.com",
         None,
     )
 
@@ -72,6 +72,7 @@ def test_initial_connection_requires_a_refresh_token_and_rolls_back(
             session_factory,
             token_cipher,
             _grant(None),
+            "gmail-profile@example.com",
             None,
         )
 
@@ -88,6 +89,7 @@ def test_reconnection_preserves_existing_refresh_token_when_google_omits_it(
         session_factory,
         token_cipher,
         _grant(),
+        "gmail-profile@example.com",
         None,
     )
 
@@ -95,6 +97,7 @@ def test_reconnection_preserves_existing_refresh_token_when_google_omits_it(
         session_factory,
         token_cipher,
         _grant(None),
+        "gmail-profile@example.com",
         initial.user_id,
     )
 
