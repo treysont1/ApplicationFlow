@@ -52,3 +52,54 @@ The initial MVP should:
 - Well-tested backend services.
 - Clear separation of business logic and API routes.
 - Human verification for uncertain classifications.
+
+## Local development
+
+### Prerequisites
+
+- Python 3.11 or newer
+- Node.js 20.19+ or 22.12+
+- npm
+- PostgreSQL for database and migration work; the API liveness check does not require a database connection
+
+### Start the backend
+
+```bash
+cd backend
+python3 -m venv .venv
+source .venv/bin/activate
+python -m pip install -r requirements.txt
+python -m flask --app app run --debug
+```
+
+The backend listens on `http://127.0.0.1:5000`. Check `http://127.0.0.1:5000/api/health`; a healthy process returns `{"status":"ok"}`.
+
+### Start the frontend
+
+In a second terminal:
+
+```bash
+cd frontend
+npm install
+npm run dev
+```
+
+Open the local URL printed by Vite. Its `/api` development proxy forwards requests to the Flask server, so the frontend health indicator exercises the backend without separate CORS configuration.
+
+### Database configuration
+
+The Phase 1 backend includes SQLAlchemy and Alembic configuration but no domain models or database migrations. Set `DATABASE_URL` in the environment when using database or migration commands. Use a PostgreSQL SQLAlchemy URL with the `postgresql+psycopg` driver. Keep local credentials out of source control. Starting Flask and checking `/api/health` do not require a database. Run Alembic commands from `backend/` after a local PostgreSQL database and the first schema migration are available.
+
+### Checks
+
+Run backend tests from `backend/` with the virtual environment active:
+
+```bash
+python -m pytest
+```
+
+Run the frontend type-check and production build from `frontend/`:
+
+```bash
+npm run build
+```
