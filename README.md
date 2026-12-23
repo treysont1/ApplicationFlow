@@ -65,6 +65,8 @@ Phase 2 uses a backend web-server OAuth flow. Before connecting a mailbox:
 4. Create an OAuth client with type **Web application** and register this exact local redirect URI: `http://localhost:5000/api/auth/google/callback`.
 5. Copy [.env.example](./.env.example) to `.env` in the repository root and fill in the OAuth client ID and secret locally. Do not commit `.env` or put these values in `VITE_*` variables.
 
+`FRONTEND_URL` is the frontend origin used after the backend OAuth callback. Its local default is `http://localhost:5173`; the callback redirects there with `google_oauth=connected` or a sanitized error reason.
+
 The Gmail read-only scope is classified by Google as restricted. External production use may require OAuth verification and a security assessment depending on the data handling. The local Testing setup is for development only; revisit Google's current policies before sharing or publishing the application.
 
 ### Prerequisites
