@@ -24,10 +24,11 @@
 
 - Implement connection to one Gmail identity per user with read-only scope.
 - Handle OAuth state, token expiry, revocation, and explicit failures.
-- Retrieve messages for an initial lookback of approximately 3–6 months.
-- Provide a user-selected longer lookback; exact default, maximum, and confirmation behavior remain to be decided.
+- Retrieve messages using a six-month default lookback.
+- Allow a user-selected lookback up to 24 months and require confirmation for periods longer than the default.
 - Persist only Gmail message ID and received timestamp; process message content transiently.
 - Deduplicate repeated and overlapping syncs.
+- Persist page progress and recover runs left without progress for more than 60 minutes.
 - Report sync progress and failures sufficiently for the user to retry.
 
 **Exit condition:** a user can manually sync relevant messages without modifying Gmail or creating duplicate persisted email records.
@@ -88,13 +89,12 @@ Do not add account deletion, background queues, Gmail push notifications, real-t
 ## Decisions to settle before affected phases
 
 1. LLM provider, permitted payload fields, user consent, and provider retention/training policy.
-2. Gmail initial lookback default and maximum selectable history.
-3. The fixed confidence threshold and required extraction fields.
-4. Whether incomplete is a recruiting status or a review/data-quality state.
-5. Date cohort semantics and definitions for any additional outcome rates.
-6. Whether one email may link to more than one application.
-7. Missing-role/period grouping, manual merge/split behavior, and correction history.
-8. Event ordering and supersession behavior for conflicting or out-of-order timestamps.
+2. The fixed confidence threshold and required extraction fields.
+3. Whether incomplete is a recruiting status or a review/data-quality state.
+4. Date cohort semantics and definitions for any additional outcome rates.
+5. Whether one email may link to more than one application.
+6. Missing-role/period grouping, manual merge/split behavior, and correction history.
+7. Event ordering and supersession behavior for conflicting or out-of-order timestamps.
 
 ## Testing strategy
 

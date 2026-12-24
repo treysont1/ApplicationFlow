@@ -74,9 +74,12 @@ Suggested attributes:
 - `oauth_account_id` → `oauth_accounts.id` (primary key)
 - requested UTC start and end timestamps
 - status (`running`, `completed`, `partial`, or `failed`)
-- start and finish timestamps
+- start, latest page-progress, and finish timestamps
+- internal run generation used to reject writes from a superseded worker
 - aggregate page, found, inserted, duplicate, skipped, and failed counts
 - sanitized error categories only
+
+The progress timestamp supports recovery from a process interruption: a later manual sync may replace a `running` summary only when its latest progress is more than 60 minutes old. Existing summaries are backfilled from their start timestamp when this field is added.
 
 Do not persist failed message IDs, Gmail page tokens, raw errors, provider payloads, or email content.
 

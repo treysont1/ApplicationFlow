@@ -1,5 +1,5 @@
 import uuid
-from datetime import datetime
+from datetime import UTC, datetime
 from typing import TYPE_CHECKING
 
 from sqlalchemy import (
@@ -49,6 +49,12 @@ class SyncRun(Base):
     started_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, server_default=func.now()
     )
+    last_progress_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now()
+    )
+    run_generation: Mapped[int] = mapped_column(
+        Integer, nullable=False, default=1, server_default="1"
+    )
     finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     pages_processed: Mapped[int] = mapped_column(Integer, nullable=False, default=0, server_default="0")
     messages_found: Mapped[int] = mapped_column(Integer, nullable=False, default=0, server_default="0")
@@ -63,3 +69,29 @@ class SyncRun(Base):
     error_categories: Mapped[list[str]] = mapped_column(JSON, nullable=False, default=list)
 
     oauth_account: Mapped["OAuthAccount"] = relationship(back_populates="sync_run")
+
+    def to_public_dict(self) -> dict[str, object]:
+        def utc_isoformat(value: datetime) -> str:
+            if value.tzinfo is None:
+                value = value.replace(tzinfo=UTC)
+            return value.astimezone(UTC).isoformat()
+
+        return {
+            "requested_start_at": utc_isoformat(self.requested_start_at),
+            "requested_end_at": utc_isoformat(self.requested_end_at),
+            "status": self.status,
+            "started_at": utc_isoformat(self.started_at),
+            "last_progress_at": utc_isoformat(self.last_progress_at),
+            "finished_at": (
+                utc_isoformat(self.finished_at)
+                if self.finished_at is not None
+                else None
+            ),
+            "pages_processed": self.pages_processed,
+            "messages_found": self.messages_found,
+            "messages_inserted": self.messages_inserted,
+            "messages_duplicate": self.messages_duplicate,
+            "messages_skipped": self.messages_skipped,
+            "messages_failed": self.messages_failed,
+            "error_categories": list(self.error_categories),
+        }

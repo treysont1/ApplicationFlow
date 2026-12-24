@@ -1,0 +1,413 @@
+from collections.abc import Iterator
+from datetime import UTC, datetime, timedelta
+import uuid
+
+import pytest
+from cryptography.fernet import Fernet
+from google.oauth2.credentials import Credentials
+from sqlalchemy import create_engine, select
+from sqlalchemy.orm import Session, sessionmaker
+
+from app.database import Base, create_session_factory
+from app.integrations.google.gmail import (
+    GmailAPIError,
+    GmailAdapter,
+    GmailMessageMetadata,
+    GmailMessagePage,
+)
+from app.models import Email, OAuthAccount, SyncRun, User
+from app.security.tokens import TokenCipher
+from app.services.gmail_sync import GmailSyncError, GmailSyncService
+
+
+@pytest.fixture
+def sync_context() -> Iterator[
+    tuple[sessionmaker[Session], TokenCipher, uuid.UUID]
+]:
+    engine = create_engine("sqlite+pysqlite:///:memory:")
+    Base.metadata.create_all(engine)
+    session_factory = create_session_factory(engine)
+    token_cipher = TokenCipher(Fernet.generate_key().decode("ascii"))
+
+    with session_factory.begin() as db:
+        user = User(
+            google_subject="google-subject",
+            verified_email="person@example.com",
+        )
+        db.add(user)
+        db.flush()
+        account = OAuthAccount(
+            user_id=user.id,
+            gmail_email="mailbox@example.com",
+            granted_scopes=[
+                "openid",
+                "email",
+                "https://www.googleapis.com/auth/gmail.readonly",
+            ],
+            encrypted_access_token=token_cipher.encrypt("access-token"),
+            encrypted_refresh_token=token_cipher.encrypt("refresh-token"),
+            access_token_expires_at=datetime(2099, 1, 1, tzinfo=UTC),
+            connection_status="connected",
+        )
+        db.add(account)
+        db.flush()
+        user_id = user.id
+
+    yield session_factory, token_cipher, user_id
+    engine.dispose()
+
+
+def _install_fake_google(
+    monkeypatch: pytest.MonkeyPatch,
+    pages: dict[str | None, GmailMessagePage],
+    metadata: dict[str, GmailMessageMetadata | GmailAPIError],
+    calls: list[tuple[str, str | None]],
+) -> type[GmailAdapter]:
+    monkeypatch.setattr(
+        "app.services.gmail_sync.TokenLifecycleService.get_fresh_credentials",
+        lambda self, user_id: Credentials(token="access-token"),
+    )
+
+    class FakeGmailAdapter(GmailAdapter):
+        def __init__(self, credentials: Credentials) -> None:
+            pass
+
+        def list_messages(
+            self,
+            query: str,
+            page_token: str | None = None,
+        ) -> GmailMessagePage:
+            calls.append((query, page_token))
+            return pages[page_token]
+
+        def get_message_metadata(self, message_id: str) -> GmailMessageMetadata:
+            result = metadata[message_id]
+            if isinstance(result, GmailAPIError):
+                raise result
+            return result
+
+    monkeypatch.setattr(
+        "app.services.gmail_sync.GmailAdapter",
+        FakeGmailAdapter,
+    )
+    return FakeGmailAdapter
+
+
+def _metadata(message_id: str, received_at: datetime) -> GmailMessageMetadata:
+    epoch_milliseconds = (
+        int(received_at.timestamp()) * 1000 + received_at.microsecond // 1000
+    )
+    return GmailMessageMetadata(message_id, epoch_milliseconds)
+
+
+def test_sync_paginates_filters_exact_utc_window_and_deduplicates(
+    sync_context: tuple[sessionmaker[Session], TokenCipher, uuid.UUID],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    session_factory, token_cipher, user_id = sync_context
+    now = datetime(2026, 12, 22, 12, 0, tzinfo=UTC)
+    calls: list[tuple[str, str | None]] = []
+    _install_fake_google(
+        monkeypatch,
+        pages={
+            None: GmailMessagePage(("in-range-1", "too-old"), "next-page"),
+            "next-page": GmailMessagePage(("in-range-2", "in-range-1"), None),
+        },
+        metadata={
+            "in-range-1": _metadata(
+                "in-range-1",
+                datetime(2026, 7, 1, 10, 0, tzinfo=UTC),
+            ),
+            "too-old": _metadata(
+                "too-old",
+                datetime(2026, 6, 22, 11, 59, tzinfo=UTC),
+            ),
+            "in-range-2": _metadata(
+                "in-range-2",
+                datetime(2026, 9, 1, 10, 0, tzinfo=UTC),
+            ),
+        },
+        calls=calls,
+    )
+    service = GmailSyncService(
+        session_factory,
+        token_cipher,
+        {
+            "GOOGLE_CLIENT_ID": "client-id",
+            "GOOGLE_CLIENT_SECRET": "client-secret",
+        },
+        clock=lambda: now,
+        sleep=lambda _: None,
+    )
+
+    first_run = service.run_sync(user_id)
+
+    assert first_run["status"] == "completed"
+    assert first_run["pages_processed"] == 2
+    assert first_run["messages_found"] == 4
+    assert first_run["messages_inserted"] == 2
+    assert first_run["messages_duplicate"] == 1
+    assert first_run["messages_skipped"] == 1
+    assert calls[0][1] is None
+    assert calls[1][1] == "next-page"
+    expected_start = datetime(2026, 6, 22, 12, 0, tzinfo=UTC)
+    expected_query = (
+        f"after:{int(expected_start.timestamp()) - 1} "
+        f"before:{int(now.timestamp()) + 1}"
+    )
+    assert all(query == expected_query for query, _ in calls)
+
+    repeated_run = service.run_sync(user_id)
+
+    assert repeated_run["status"] == "completed"
+    assert repeated_run["messages_inserted"] == 0
+    assert repeated_run["messages_duplicate"] == 3
+    with session_factory() as db:
+        emails = db.scalars(select(Email).order_by(Email.gmail_message_id)).all()
+        sync_run = db.get(SyncRun, emails[0].oauth_account_id)
+        account = db.scalar(select(OAuthAccount))
+    assert [email.gmail_message_id for email in emails] == [
+        "in-range-1",
+        "in-range-2",
+    ]
+    assert emails[0].received_at.replace(tzinfo=UTC) == datetime(
+        2026, 7, 1, 10, 0, tzinfo=UTC
+    )
+    assert set(Email.__table__.columns.keys()) == {
+        "id",
+        "oauth_account_id",
+        "gmail_message_id",
+        "received_at",
+        "created_at",
+    }
+    assert sync_run.messages_duplicate == 3
+    assert account.last_successful_sync_at is not None
+
+
+def test_extended_lookback_requires_confirmation_and_has_a_24_month_cap(
+    sync_context: tuple[sessionmaker[Session], TokenCipher, uuid.UUID],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    session_factory, token_cipher, user_id = sync_context
+    now = datetime(2026, 12, 22, 12, 0, tzinfo=UTC)
+    _install_fake_google(
+        monkeypatch,
+        pages={None: GmailMessagePage((), None)},
+        metadata={},
+        calls=[],
+    )
+    service = GmailSyncService(
+        session_factory,
+        token_cipher,
+        {
+            "GOOGLE_CLIENT_ID": "client-id",
+            "GOOGLE_CLIENT_SECRET": "client-secret",
+        },
+        clock=lambda: now,
+        sleep=lambda _: None,
+    )
+
+    with pytest.raises(
+        GmailSyncError,
+        match="extended_lookback_confirmation_required",
+    ):
+        service.run_sync(user_id, lookback_months=24)
+
+    with session_factory() as db:
+        assert db.scalar(select(SyncRun)) is None
+
+    result = service.run_sync(
+        user_id,
+        lookback_months=24,
+        confirm_extended_lookback=True,
+    )
+
+    assert result["requested_start_at"] == datetime(
+        2024,
+        12,
+        22,
+        12,
+        0,
+        tzinfo=UTC,
+    ).isoformat()
+    with pytest.raises(GmailSyncError, match="invalid_lookback_months"):
+        service.run_sync(user_id, lookback_months=25, confirm_extended_lookback=True)
+
+
+@pytest.mark.parametrize(
+    ("minutes_since_progress", "should_recover"),
+    [(60, False), (61, True)],
+)
+def test_sync_recovers_only_runs_stale_for_more_than_sixty_minutes(
+    sync_context: tuple[sessionmaker[Session], TokenCipher, uuid.UUID],
+    monkeypatch: pytest.MonkeyPatch,
+    minutes_since_progress: int,
+    should_recover: bool,
+) -> None:
+    session_factory, token_cipher, user_id = sync_context
+    now = datetime(2026, 12, 22, 12, 0, tzinfo=UTC)
+    _install_fake_google(
+        monkeypatch,
+        pages={None: GmailMessagePage((), None)},
+        metadata={},
+        calls=[],
+    )
+    with session_factory.begin() as db:
+        account = db.scalar(select(OAuthAccount))
+        assert account is not None
+        last_progress_at = now - timedelta(minutes=minutes_since_progress)
+        db.add(
+            SyncRun(
+                oauth_account_id=account.id,
+                requested_start_at=now - timedelta(days=180),
+                requested_end_at=now,
+                status="running",
+                started_at=last_progress_at,
+                last_progress_at=last_progress_at,
+                error_categories=[],
+            )
+        )
+    service = GmailSyncService(
+        session_factory,
+        token_cipher,
+        {
+            "GOOGLE_CLIENT_ID": "client-id",
+            "GOOGLE_CLIENT_SECRET": "client-secret",
+        },
+        clock=lambda: now,
+        sleep=lambda _: None,
+    )
+
+    if not should_recover:
+        with pytest.raises(GmailSyncError, match="sync_already_running"):
+            service.run_sync(user_id)
+        return
+
+    result = service.run_sync(user_id)
+
+    assert result["status"] == "completed"
+    assert result["last_progress_at"] == now.isoformat()
+
+
+def test_recovered_run_fences_writes_from_the_previous_worker(
+    sync_context: tuple[sessionmaker[Session], TokenCipher, uuid.UUID],
+) -> None:
+    session_factory, token_cipher, user_id = sync_context
+    now = datetime(2026, 12, 22, 12, 0, tzinfo=UTC)
+    last_progress_at = now - timedelta(minutes=61)
+    with session_factory.begin() as db:
+        account = db.scalar(select(OAuthAccount))
+        assert account is not None
+        account_id = account.id
+        db.add(
+            SyncRun(
+                oauth_account_id=account_id,
+                requested_start_at=now - timedelta(days=180),
+                requested_end_at=now,
+                status="running",
+                started_at=last_progress_at,
+                last_progress_at=last_progress_at,
+                run_generation=1,
+                error_categories=[],
+            )
+        )
+    service = GmailSyncService(
+        session_factory,
+        token_cipher,
+        {},
+        clock=lambda: now,
+        sleep=lambda _: None,
+    )
+
+    recovered_account_id, current_generation = service._start_run(
+        user_id,
+        now - timedelta(days=180),
+        now,
+    )
+
+    assert recovered_account_id == account_id
+    assert current_generation == 2
+    with pytest.raises(GmailSyncError, match="sync_run_not_active"):
+        service._commit_page(
+            account_id,
+            1,
+            [],
+            messages_found=0,
+            messages_skipped=0,
+            messages_failed=0,
+            error_categories=[],
+        )
+    with pytest.raises(GmailSyncError, match="sync_run_not_active"):
+        service._finish_run(account_id, 1, "completed", [])
+
+    service._commit_page(
+        account_id,
+        current_generation,
+        [],
+        messages_found=0,
+        messages_skipped=0,
+        messages_failed=0,
+        error_categories=[],
+    )
+    result = service._finish_run(account_id, current_generation, "completed", [])
+
+    assert result["status"] == "completed"
+    with session_factory() as db:
+        current_run = db.get(SyncRun, account_id)
+        assert current_run.run_generation == 2
+        assert current_run.pages_processed == 1
+
+
+def test_sync_retries_transient_calls_and_reports_per_message_failures(
+    sync_context: tuple[sessionmaker[Session], TokenCipher, uuid.UUID],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    session_factory, token_cipher, user_id = sync_context
+    calls: list[tuple[str, str | None]] = []
+    sleeps: list[float] = []
+    adapter_type = _install_fake_google(
+        monkeypatch,
+        pages={
+            None: GmailMessagePage(("unavailable-message",), None),
+        },
+        metadata={
+            "unavailable-message": GmailAPIError("gmail_permission_denied", 403),
+        },
+        calls=calls,
+    )
+    list_attempts = 0
+
+    class RetryingGmailAdapter(adapter_type):
+        def list_messages(
+            self,
+            query: str,
+            page_token: str | None = None,
+        ) -> GmailMessagePage:
+            nonlocal list_attempts
+            list_attempts += 1
+            if list_attempts < 3:
+                raise GmailAPIError("gmail_rate_limited", 429)
+            return super().list_messages(query, page_token)
+
+    monkeypatch.setattr(
+        "app.services.gmail_sync.GmailAdapter",
+        RetryingGmailAdapter,
+    )
+    service = GmailSyncService(
+        session_factory,
+        token_cipher,
+        {
+            "GOOGLE_CLIENT_ID": "client-id",
+            "GOOGLE_CLIENT_SECRET": "client-secret",
+        },
+        clock=lambda: datetime(2026, 12, 22, 12, 0, tzinfo=UTC),
+        sleep=sleeps.append,
+    )
+
+    result = service.run_sync(user_id)
+
+    assert list_attempts == 3
+    assert sleeps == [0.5, 1.0]
+    assert result["status"] == "partial"
+    assert result["messages_failed"] == 1
+    assert result["error_categories"] == ["gmail_permission_denied"]

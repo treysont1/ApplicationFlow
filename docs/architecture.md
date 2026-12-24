@@ -47,11 +47,11 @@ No queue, distributed service, webhook subscription, or real-time synchronizatio
 ### Gmail connection and synchronization
 
 1. Connect one Gmail identity using Google OAuth with read-only access.
-2. Fetch messages for an initial lookback of approximately 3–6 months.
-3. Allow the user to choose a longer period if needed; the exact default and maximum period remain to be decided.
+2. Fetch messages using a six-month default lookback.
+3. Allow the user to choose a lookback up to 24 months; require confirmation for a period longer than the default.
 4. Store only the Gmail message ID and received timestamp needed for deduplication and processing. Do not retain email body content.
 5. Retrieve message content transiently when needed for classification.
-6. Report synchronization failures explicitly and allow a safe retry.
+6. Report synchronization failures explicitly and allow a safe retry. Persist synchronization progress after each page; a later manual request may recover a run only after more than 60 minutes without progress. A run generation fences writes from any superseded worker.
 
 Repeated or overlapping synchronization must not create duplicate email records, classifications, application links, or events.
 
@@ -124,9 +124,8 @@ The frontend should organize screens and state by feature (authentication, appli
 Before implementing the affected behavior, settle:
 
 1. LLM provider, allowable email fields, consent, and retention/training settings.
-2. Exact Gmail lookback default, maximum period, and confirmation behavior for a longer import.
-3. Whether “incomplete” is a recruiting status or a data-quality/review state.
-4. Date cohort semantics and definitions for any additional offer/rejection rates.
-5. Handling of missing role/period and manual merge/split behavior.
-6. Event correction, supersession, and out-of-order timestamp rules.
-7. The confidence threshold and required fields that trigger human review.
+2. Whether “incomplete” is a recruiting status or a data-quality/review state.
+3. Date cohort semantics and definitions for any additional offer/rejection rates.
+4. Handling of missing role/period and manual merge/split behavior.
+5. Event correction, supersession, and out-of-order timestamp rules.
+6. The confidence threshold and required fields that trigger human review.
