@@ -117,6 +117,12 @@ Run backend tests from `backend/` with the virtual environment active:
 python -m pytest
 ```
 
+Run frontend component tests from `frontend/`:
+
+```bash
+npm test
+```
+
 Run the frontend type-check and production build from `frontend/`:
 
 ```bash
