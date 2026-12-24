@@ -193,7 +193,46 @@ def test_sync_status_returns_only_the_latest_summary_for_the_session_user(
     response = client.get("/api/sync/status")
 
     assert response.status_code == 200
+    assert response.json["connection_status"] == "connected"
     assert response.json["sync_run"]["status"] == "completed"
     assert response.json["sync_run"]["messages_inserted"] == 4
     assert response.json["sync_run"]["last_progress_at"].endswith("+00:00")
     assert "gmail_message_id" not in response.json["sync_run"]
+
+
+def test_sync_status_reports_reauthorization_even_without_a_sync_run(
+    sync_api_client: tuple[
+        FlaskClient,
+        Flask,
+        sessionmaker[Session],
+        uuid.UUID,
+    ],
+) -> None:
+    client, _, session_factory, user_id = sync_api_client
+    with session_factory.begin() as db:
+        user = User(
+            id=user_id,
+            google_subject="google-subject",
+            verified_email="person@example.com",
+        )
+        db.add(user)
+        db.flush()
+        db.add(
+            OAuthAccount(
+                user_id=user.id,
+                gmail_email="mailbox@example.com",
+                granted_scopes=["https://www.googleapis.com/auth/gmail.readonly"],
+                encrypted_access_token=b"encrypted-access",
+                connection_status="reauthorization_required",
+            )
+        )
+    with client.session_transaction() as browser_session:
+        browser_session["user_id"] = str(user_id)
+
+    response = client.get("/api/sync/status")
+
+    assert response.status_code == 200
+    assert response.json == {
+        "connection_status": "reauthorization_required",
+        "sync_run": None,
+    }

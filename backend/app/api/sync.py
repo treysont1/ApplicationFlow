@@ -153,12 +153,16 @@ def sync_status() -> tuple[Response, int] | Response:
 
     try:
         with session_factory() as db:
-            sync_run = db.scalar(
-                select(SyncRun)
-                .join(OAuthAccount)
-                .where(OAuthAccount.user_id == user_id)
+            account = db.scalar(
+                select(OAuthAccount).where(OAuthAccount.user_id == user_id)
+            )
+            sync_run = (
+                db.get(SyncRun, account.id) if account is not None else None
             )
             result = sync_run.to_public_dict() if sync_run is not None else None
+            connection_status = (
+                account.connection_status if account is not None else None
+            )
     except SQLAlchemyError:
         current_app.logger.error("Gmail synchronization status lookup failed.")
         return _error_response(
@@ -166,4 +170,9 @@ def sync_status() -> tuple[Response, int] | Response:
             "Gmail synchronization status could not be loaded.",
             503,
         )
-    return jsonify({"sync_run": result})
+    return jsonify(
+        {
+            "connection_status": connection_status,
+            "sync_run": result,
+        }
+    )
