@@ -23,3 +23,26 @@ Format the sender, subject, and body as the classifier input. Compare parsed mod
 For a pre-filter, report recall over all `must_include` cases and how many `may_include`/`exclude` examples it passes through. Favor recall: a false positive costs another local inference, while a false negative can hide an application entirely.
 
 This is a smoke-test starter, not a statistically representative or held-out benchmark. Add varied, manually labeled synthetic cases before using results to tune a model or change the approved confidence threshold. Keep real email out of this corpus.
+
+## Benchmarking with MLX-LM
+
+The optional runner uses [`mlx-community/Qwen3-4B-4bit`](https://huggingface.co/mlx-community/Qwen3-4B-4bit) at a pinned Hugging Face revision. The model is Apache-2.0 licensed. Its weights are downloaded from Hugging Face on the first run and cached locally; inference runs on the Mac and sends no evaluation messages to an external service.
+
+From `backend/`, create an isolated environment and install the tested MLX-LM version:
+
+```bash
+python3 -m venv .venv-mlx
+.venv-mlx/bin/python -m pip install -r requirements.txt mlx-lm==0.32.2
+HF_HUB_DISABLE_TELEMETRY=1 .venv-mlx/bin/python -m evaluation.benchmark_mlx
+```
+
+The report includes structured-output validity, field and event-type accuracy, field-based decision accuracy, review-reason matches, latency, generation throughput, peak memory, and category breakdowns. Decision accuracy uses field completeness and ignores model-reported confidence; the corpus has no confidence labels, so that value is reported only as a count above the configured threshold. Invalid output is counted as incorrect for all fields and decisions.
+
+After the initial model download, inference can be run without Hub access:
+
+```bash
+HF_HUB_OFFLINE=1 HF_HUB_DISABLE_TELEMETRY=1 TRANSFORMERS_OFFLINE=1 \
+  .venv-mlx/bin/python -m evaluation.benchmark_mlx
+```
+
+This benchmark uses synthetic messages only. It is a smoke test rather than a statistically representative evaluation, and its results must not be used alone to recalibrate the confidence threshold.
