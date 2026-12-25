@@ -1,6 +1,6 @@
 # Classification Evaluation Set
 
-`classification_cases.jsonl` is a starter evaluation corpus made entirely of synthetic email examples. It contains no real email, account data, or personal identifiers.
+`classification_cases.jsonl` is the original development/baseline corpus. `classification_cases_holdout_v1_exposed.jsonl` and `classification_cases_holdout_v2_exposed.jsonl` have both been benchmarked and inspected, so they are exposed development/evaluation data, not independent holdouts. All cases are synthetic and contain no real email, account data, or personal identifiers.
 
 Each JSONL record contains:
 
@@ -22,7 +22,11 @@ Format the sender, subject, and body as the classifier input. Compare parsed mod
 
 For a pre-filter, report recall over all `must_include` cases and how many `may_include`/`exclude` examples it passes through. Favor recall: a false positive costs another local inference, while a false negative can hide an application entirely.
 
-This is a smoke-test starter, not a statistically representative or held-out benchmark. Add varied, manually labeled synthetic cases before using results to tune a model or change the approved confidence threshold. Keep real email out of this corpus.
+The initial local keyword prefilter is implemented in `app/domain/message_prefilter.py`. It is intentionally recall-oriented and currently evaluated only against these synthetic corpora; it is not yet connected to Gmail synchronization. Do not treat a non-match as proof that an email is unrelated.
+
+On the current 86 synthetic cases, it passed all 65 `must_include` cases, all 15 `may_include` cases, and none of the 6 `exclude` cases (80 candidates total). This smoke-test result does not guarantee production recall.
+
+These are small smoke-test corpora, not statistically representative benchmarks. Before a future prompt/model iteration, create a new holdout that has not been inspected; after its results are reviewed, it is exposed and must not be reused as an independent test. Do not use these corpora alone to change the approved confidence threshold. Keep real email out of them.
 
 ## Benchmarking with MLX-LM
 
@@ -36,7 +40,7 @@ python3 -m venv .venv-mlx
 HF_HUB_DISABLE_TELEMETRY=1 .venv-mlx/bin/python -m evaluation.benchmark_mlx
 ```
 
-The report includes structured-output validity, field and event-type accuracy, field-based decision accuracy, review-reason matches, latency, generation throughput, peak memory, and category breakdowns. Decision accuracy uses field completeness and ignores model-reported confidence; the corpus has no confidence labels, so that value is reported only as a count above the configured threshold. Invalid output is counted as incorrect for all fields and decisions.
+The report includes structured-output validity, field and event-type accuracy, field-based decision accuracy, false auto-accept counts, review-reason matches, latency, generation throughput, peak memory, and category breakdowns. Decision accuracy uses field completeness and ignores model-reported confidence because the corpus has no confidence labels. A false auto-accept is an output that passes the configured confidence threshold and field-completeness checks but has any field different from the gold result. Invalid output is counted as incorrect for all fields and decisions.
 
 After the initial model download, inference can be run without Hub access:
 
@@ -45,4 +49,12 @@ HF_HUB_OFFLINE=1 HF_HUB_DISABLE_TELEMETRY=1 TRANSFORMERS_OFFLINE=1 \
   .venv-mlx/bin/python -m evaluation.benchmark_mlx
 ```
 
-This benchmark uses synthetic messages only. It is a smoke test rather than a statistically representative evaluation, and its results must not be used alone to recalibrate the confidence threshold.
+The runner defaults to the original development corpus. The exposed set can be used for prompt iteration:
+
+```bash
+HF_HUB_OFFLINE=1 HF_HUB_DISABLE_TELEMETRY=1 TRANSFORMERS_OFFLINE=1 \
+  .venv-mlx/bin/python -m evaluation.benchmark_mlx \
+  --dataset evaluation/classification_cases_holdout_v1_exposed.jsonl
+```
+
+This benchmark uses synthetic messages only. Passing a finite holdout is an initial gate, not statistical proof of production safety or a reason by itself to recalibrate the confidence threshold.

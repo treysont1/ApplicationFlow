@@ -5,8 +5,11 @@ from typing import Any
 from app.domain.classification import assess_extraction, parse_extraction_result
 
 
-_EVALUATION_SET = (
-    Path(__file__).parents[1] / "evaluation" / "classification_cases.jsonl"
+_EVALUATION_DIRECTORY = Path(__file__).parents[1] / "evaluation"
+_EVALUATION_SETS = (
+    (_EVALUATION_DIRECTORY / "classification_cases.jsonl", 20),
+    (_EVALUATION_DIRECTORY / "classification_cases_holdout_v1_exposed.jsonl", 30),
+    (_EVALUATION_DIRECTORY / "classification_cases_holdout_v2_exposed.jsonl", 30),
 )
 _EXPECTED_DECISIONS = {
     "eligible_for_auto_accept",
@@ -27,8 +30,8 @@ _REQUIRED_CATEGORIES = {
 }
 
 
-def _load_cases() -> list[dict[str, Any]]:
-    with _EVALUATION_SET.open(encoding="utf-8") as evaluation_file:
+def _load_cases(path: Path) -> list[dict[str, Any]]:
+    with path.open(encoding="utf-8") as evaluation_file:
         return [
             json.loads(line)
             for line in evaluation_file
@@ -36,13 +39,9 @@ def _load_cases() -> list[dict[str, Any]]:
         ]
 
 
-def test_classification_evaluation_set_matches_domain_contract() -> None:
-    cases = _load_cases()
-
-    assert len(cases) >= 20
-    assert len({case["id"] for case in cases}) == len(cases)
+def _assert_cases_match_domain_contract(cases: list[dict[str, Any]], minimum: int) -> None:
+    assert len(cases) >= minimum
     assert _REQUIRED_CATEGORIES <= {case["category"] for case in cases}
-
     for case in cases:
         assert set(case) == {
             "id",
@@ -80,3 +79,13 @@ def test_classification_evaluation_set_matches_domain_contract() -> None:
             assert not expected.fields.is_recruiting_related
             assert not reasons
             assert case["prefilter_expectation"] != "must_include"
+
+
+def test_classification_evaluation_sets_match_domain_contract() -> None:
+    all_ids: list[str] = []
+    for evaluation_set, minimum in _EVALUATION_SETS:
+        cases = _load_cases(evaluation_set)
+        _assert_cases_match_domain_contract(cases, minimum)
+        all_ids.extend(case["id"] for case in cases)
+
+    assert len(all_ids) == len(set(all_ids))
