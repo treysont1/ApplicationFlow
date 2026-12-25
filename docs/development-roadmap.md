@@ -38,7 +38,7 @@
 - Define the extraction schema for recruiting relevance, company, role, internship period, and event.
 - Implement a provider adapter for structured extraction; do not select or enable an external provider until its privacy and data-handling terms are approved.
 - Validate output shape and values before use.
-- Apply a fixed confidence threshold and required-field checks; choose the actual threshold and required fields before implementation.
+- Apply the fixed `0.80` confidence threshold. Auto-accept recruiting results only when company, role, internship period, and event are present and valid; interview events also require a positive round number. Route missing, ambiguous, inconsistent, or below-threshold results to review.
 - Preserve AI output and human correction, with correction authoritative.
 - Provide a review workflow for uncertain or incomplete results.
 
@@ -89,12 +89,11 @@ Do not add account deletion, background queues, Gmail push notifications, real-t
 ## Decisions to settle before affected phases
 
 1. LLM provider, permitted payload fields, user consent, and provider retention/training policy.
-2. The fixed confidence threshold and required extraction fields.
-3. Whether incomplete is a recruiting status or a review/data-quality state.
-4. Date cohort semantics and definitions for any additional outcome rates.
-5. Whether one email may link to more than one application.
-6. Missing-role/period grouping, manual merge/split behavior, and correction history.
-7. Event ordering and supersession behavior for conflicting or out-of-order timestamps.
+2. Whether incomplete is a recruiting status or a review/data-quality state.
+3. Date cohort semantics and definitions for any additional outcome rates.
+4. Whether one email may link to more than one application.
+5. Missing-role/period grouping, manual merge/split behavior, and correction history.
+6. Event ordering and supersession behavior for conflicting or out-of-order timestamps.
 
 ## Testing strategy
 

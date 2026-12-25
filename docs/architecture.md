@@ -57,11 +57,11 @@ Repeated or overlapping synchronization must not create duplicate email records,
 
 ### Classification and review
 
-The classifier extracts recruiting relevance, company, role, internship period where available, and a recruiting event. Validate all structured output before using it. Send a result to human review if it is below the fixed confidence threshold or required fields are missing. The threshold value and exact required-field policy are implementation decisions still to be specified.
+The classifier extracts recruiting relevance, company, role, internship period, and a recruiting event. Validate all structured output before using it. The fixed overall confidence threshold is `0.80`. A recruiting-related result is auto-accepted only when company, role, internship period, and event are present and valid; an interview event also requires a positive round number. Missing or ambiguous values and below-threshold confidence route to human review. Non-recruiting results do not require application fields.
 
-Preserve the AI result and any human correction separately. The human correction is authoritative for display and subsequent processing; automated reprocessing must not silently overwrite it.
+Preserve the latest validated AI result and any human correction separately on one classification record per email. The human correction is authoritative for display and subsequent processing; automated reprocessing must not overwrite it. Correction revision history is not part of the MVP.
 
-The LLM provider is not selected. Keep an adapter boundary and do not assume that email text may be sent to a particular third party. The provider, payload minimization, consent, and provider-retention requirements must be decided before enabling a real provider.
+The LLM provider is not selected. Keep a provider-neutral adapter boundary and use fake responses for development and tests until a provider is approved. Do not retrieve real Gmail message bodies for classification or send email text to an external provider until the provider, permitted payload, consent, and retention/training policy have been reviewed and explicitly approved.
 
 ### Application management
 
@@ -128,4 +128,3 @@ Before implementing the affected behavior, settle:
 3. Date cohort semantics and definitions for any additional offer/rejection rates.
 4. Handling of missing role/period and manual merge/split behavior.
 5. Event correction, supersession, and out-of-order timestamp rules.
-6. The confidence threshold and required fields that trigger human review.

@@ -9,6 +9,7 @@ from sqlalchemy.types import Uuid
 from app.database import Base
 
 if TYPE_CHECKING:
+    from app.models.email_classification import EmailClassification
     from app.models.oauth_account import OAuthAccount
 
 
@@ -35,3 +36,7 @@ class Email(Base):
     )
 
     oauth_account: Mapped["OAuthAccount"] = relationship(back_populates="emails")
+    classification: Mapped["EmailClassification | None"] = relationship(
+        back_populates="email",
+        uselist=False,
+    )

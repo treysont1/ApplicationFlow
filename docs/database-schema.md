@@ -143,19 +143,25 @@ Initial event types:
 
 The exact database constraint for interview round and rules for event ordering/supersession remain to be defined alongside service behavior.
 
-### Classification and human corrections
+### `email_classifications`
 
-The system must preserve both the AI result and a human correction, with the correction authoritative. This can be represented either as:
+Stores the latest validated classification and current human decision for an email. There is at most one row per email.
 
-1. A classification record with distinct immutable AI-output and human-correction fields plus provenance; or
-2. Separate classification and correction records linked to the email and, when applicable, application event.
+Suggested attributes:
 
-The specific representation should be chosen during implementation based on how reclassification and audit history are handled. In either case:
+- `id`
+- `email_id` → `emails.id` (unique)
+- `ai_result` (latest validated structured output, including confidence; nullable when no valid result has been produced)
+- `human_correction` (validated structured correction, nullable)
+- review status (`accepted`, `review_required`, or `corrected`)
+- sanitized review reason codes
+- `created_at`, `updated_at`
 
-- AI output must be schema-validated before persistence.
-- A correction must not destroy the original AI output.
-- Reprocessing must not silently replace a human decision.
-- Preserve model/prompt version metadata only if needed for reproducibility and without retaining email content.
+The fixed confidence cutoff is `0.80`. A recruiting-related result is auto-accepted only when company, role, internship period, and event are present and valid. An interview event also requires a positive round number; non-interview events must not have one. Results below the confidence cutoff, missing required fields, or otherwise inconsistent are routed to review. Non-recruiting results do not require application fields. Human corrections do not include a confidence score.
+
+Keep the latest AI result and human correction in separate fields. The correction is authoritative for display and subsequent processing and must survive reprocessing. The MVP does not keep correction revision history. Store only normalized validated output and safe reason codes; never store email bodies or raw provider responses.
+
+Database constraints require an AI result for `accepted` records and a human correction for `corrected` records. `review_required` records must not already have a human correction.
 
 ### `application_email_links` (only if needed)
 
@@ -180,7 +186,7 @@ oauth_accounts 1 --- many emails
 oauth_accounts 1 --- 0..1 latest sync_run
 companies 1 --- many applications
 applications 1 --- many application_events
-emails 1 --- many classification/review records (as history requires)
+emails 1 --- 0..1 email_classifications
 emails many --- many applications (only if supported by product rules)
 ```
 
@@ -189,6 +195,7 @@ emails many --- many applications (only if supported by product rules)
 - Enforce unique Gmail message IDs within their connected account.
 - Use database transactions when storing a classification, linking it, and creating an event.
 - Ensure repeated sync or classification does not create duplicate events.
+- Enforce one classification record per email and preserve human corrections across reprocessing.
 - Make manual corrections durable and authoritative across reprocessing.
 - Use foreign keys and suitable deletion behavior; avoid deleting application history as an accidental side effect of disconnecting Gmail.
 - Keep current status derived from event history until a measured performance need justifies a cache.
@@ -206,7 +213,6 @@ The definition of the date cohort (for example, application creation versus firs
 
 - Whether “incomplete” is modeled as a review/data-quality flag or an application lifecycle status.
 - Whether one email can relate to multiple applications.
-- Whether correction history needs a dedicated append-only table or fields in a classification record.
 - How to identify duplicates when company, role, or internship period is incomplete.
 - What metadata is necessary beyond Gmail message ID and received timestamp.
 - Event uniqueness, ordering, and supersession constraints.

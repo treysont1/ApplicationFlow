@@ -7,7 +7,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.database import Base
-from app.models import Email, OAuthAccount, User
+from app.models import Email, EmailClassification, OAuthAccount, User
 
 
 @pytest.fixture
@@ -87,3 +87,68 @@ def test_email_model_contains_only_agreed_message_metadata() -> None:
         "received_at",
         "created_at",
     }
+
+
+def test_email_can_have_only_one_classification(db_session: Session) -> None:
+    account = _create_account(db_session, _create_user(db_session))
+    email = Email(
+        oauth_account_id=account.id,
+        gmail_message_id="classified-message",
+        received_at=datetime(2026, 6, 1, tzinfo=UTC),
+    )
+    db_session.add(email)
+    db_session.flush()
+    db_session.add_all(
+        [
+            EmailClassification(
+                email_id=email.id,
+                ai_result={"event_type": "application_received"},
+                review_status="accepted",
+                review_reasons=[],
+            ),
+            EmailClassification(
+                email_id=email.id,
+                review_status="review_required",
+                review_reasons=["role_missing"],
+            ),
+        ]
+    )
+
+    with pytest.raises(IntegrityError):
+        db_session.flush()
+
+
+@pytest.mark.parametrize(
+    ("review_status", "ai_result", "human_correction"),
+    [
+        ("accepted", None, None),
+        ("review_required", None, {"event_type": "application_received"}),
+        ("corrected", {"event_type": "application_received"}, None),
+    ],
+)
+def test_classification_review_status_requires_matching_result_fields(
+    db_session: Session,
+    review_status: str,
+    ai_result: dict[str, object] | None,
+    human_correction: dict[str, object] | None,
+) -> None:
+    account = _create_account(db_session, _create_user(db_session))
+    email = Email(
+        oauth_account_id=account.id,
+        gmail_message_id="review-state-message",
+        received_at=datetime(2026, 6, 1, tzinfo=UTC),
+    )
+    db_session.add(email)
+    db_session.flush()
+    db_session.add(
+        EmailClassification(
+            email_id=email.id,
+            ai_result=ai_result,
+            human_correction=human_correction,
+            review_status=review_status,
+            review_reasons=[],
+        )
+    )
+
+    with pytest.raises(IntegrityError):
+        db_session.flush()

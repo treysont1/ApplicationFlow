@@ -1,0 +1,135 @@
+from collections.abc import Mapping
+import uuid
+
+from flask import Blueprint, Response, current_app, jsonify, request
+from sqlalchemy.exc import SQLAlchemyError
+from sqlalchemy.orm import Session, sessionmaker
+from werkzeug.exceptions import BadRequest, UnsupportedMediaType
+
+from app.api.session_auth import current_user_id
+from app.services.classification import (
+    ClassificationService,
+    ClassificationWorkflowError,
+)
+
+
+classifications_blueprint = Blueprint("classifications", __name__)
+_ALLOWED_CORRECTION_FIELDS = {"correction"}
+
+
+def _session_factory() -> sessionmaker[Session] | None:
+    factory = current_app.extensions.get("db_session_factory")
+    return factory if factory is not None else None
+
+
+def _error_response(
+    code: str,
+    message: str,
+    status_code: int,
+) -> tuple[Response, int]:
+    response = jsonify({"error": code, "message": message})
+    response.headers["Cache-Control"] = "no-store"
+    return response, status_code
+
+
+def _no_store_json(payload: dict[str, object]) -> Response:
+    response = jsonify(payload)
+    response.headers["Cache-Control"] = "no-store"
+    return response
+
+
+def _service_or_error() -> ClassificationService | tuple[Response, int]:
+    session_factory = _session_factory()
+    if session_factory is None:
+        return _error_response(
+            "database_not_configured",
+            "Configure the database before accessing classifications.",
+            503,
+        )
+    return ClassificationService(session_factory)
+
+
+def _workflow_error(error: ClassificationWorkflowError) -> tuple[Response, int]:
+    if error.code in {"invalid_extraction", "incomplete_correction"}:
+        return _error_response(
+            "invalid_correction",
+            "The correction is incomplete or contains invalid values.",
+            400,
+        )
+    if error.code == "classification_not_found":
+        return _error_response(
+            "classification_not_found",
+            "The classification was not found.",
+            404,
+        )
+    return _error_response(
+        "classification_unavailable",
+        "The classification request could not be completed.",
+        503,
+    )
+
+
+@classifications_blueprint.get("/classifications/review")
+def list_review_required() -> tuple[Response, int] | Response:
+    user_id = current_user_id()
+    if user_id is None:
+        return _error_response("authentication_required", "Sign in first.", 401)
+
+    service = _service_or_error()
+    if isinstance(service, tuple):
+        return service
+    try:
+        classifications = service.list_review_required(user_id)
+    except SQLAlchemyError:
+        current_app.logger.error("Classification review queue lookup failed.")
+        return _error_response(
+            "database_unavailable",
+            "The classification review queue could not be loaded.",
+            503,
+        )
+    return _no_store_json({"classifications": classifications})
+
+
+@classifications_blueprint.put(
+    "/classifications/<uuid:classification_id>/correction"
+)
+def save_correction(
+    classification_id: uuid.UUID,
+) -> tuple[Response, int] | Response:
+    user_id = current_user_id()
+    if user_id is None:
+        return _error_response("authentication_required", "Sign in first.", 401)
+
+    try:
+        payload = request.get_json()
+    except (BadRequest, UnsupportedMediaType):
+        return _error_response("invalid_json", "Send a JSON request body.", 400)
+    if (
+        not isinstance(payload, Mapping)
+        or set(payload) != _ALLOWED_CORRECTION_FIELDS
+    ):
+        return _error_response(
+            "invalid_request",
+            "Send only a correction object.",
+            400,
+        )
+
+    service = _service_or_error()
+    if isinstance(service, tuple):
+        return service
+    try:
+        classification = service.save_correction(
+            user_id,
+            classification_id,
+            payload["correction"],
+        )
+    except ClassificationWorkflowError as error:
+        return _workflow_error(error)
+    except SQLAlchemyError:
+        current_app.logger.error("Classification correction could not be saved.")
+        return _error_response(
+            "database_unavailable",
+            "The classification correction could not be saved.",
+            503,
+        )
+    return _no_store_json({"classification": classification})
