@@ -1,3 +1,4 @@
+import base64
 from typing import Any
 
 import pytest
@@ -6,6 +7,7 @@ from googleapiclient.errors import HttpError
 from httplib2 import Response
 from requests.exceptions import ConnectionError as RequestsConnectionError
 
+from app.domain.message_prefilter import message_may_be_recruiting
 from app.integrations.google.gmail import (
     GmailAPIError,
     GmailAdapter,
@@ -87,6 +89,14 @@ def _adapter(
         lambda *args, **kwargs: service,
     )
     return GmailAdapter(credentials=Credentials(token="unused"))
+
+
+def _encoded_body(value: str) -> str:
+    return (
+        base64.urlsafe_b64encode(value.encode("utf-8"))
+        .decode("ascii")
+        .rstrip("=")
+    )
 
 
 def test_get_profile_email_uses_gmail_adapter(
@@ -179,6 +189,175 @@ def test_get_message_metadata_rejects_malformed_provider_data(
 
     with pytest.raises(GmailAPIError, match="gmail_message_metadata_invalid"):
         adapter.get_message_metadata("message-1")
+
+
+def test_get_message_content_prefers_plain_text_and_exposes_only_classification_text(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    calls: list[tuple[str, dict[str, Any]]] = []
+    adapter = _adapter(
+        monkeypatch,
+        message_response={
+            "id": "message-1",
+            "payload": {
+                "mimeType": "multipart/alternative",
+                "headers": [
+                    {"name": "From", "value": "Recruiting <jobs@example.com>"},
+                    {"name": "Subject", "value": "Internship application update"},
+                ],
+                "parts": [
+                    {
+                        "mimeType": "text/plain",
+                        "body": {
+                            "data": _encoded_body(
+                                "Your application is under review."
+                            )
+                        },
+                    },
+                    {
+                        "mimeType": "text/html",
+                        "body": {"data": _encoded_body("<p>HTML alternative</p>")},
+                    },
+                ],
+            },
+        },
+        calls=calls,
+    )
+
+    content = adapter.get_message_content("message-1")
+
+    assert content.sender == "Recruiting <jobs@example.com>"
+    assert content.subject == "Internship application update"
+    assert content.body_text == "Your application is under review."
+    assert content.classification_text == (
+        '{"sender": "Recruiting <jobs@example.com>", '
+        '"subject": "Internship application update", '
+        '"body": "Your application is under review."}'
+    )
+    assert message_may_be_recruiting(content.classification_text)
+    assert calls == [
+        (
+            "get",
+            {
+                "userId": "me",
+                "id": "message-1",
+                "format": "full",
+                "fields": "id,payload",
+            },
+        )
+    ]
+
+
+def test_get_message_content_extracts_html_and_skips_attachment_text(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    adapter = _adapter(
+        monkeypatch,
+        message_response={
+            "id": "message-1",
+            "payload": {
+                "mimeType": "multipart/mixed",
+                "headers": [],
+                "parts": [
+                    {
+                        "mimeType": "multipart/alternative",
+                        "parts": [
+                            {
+                                "mimeType": "text/html",
+                                "body": {
+                                    "data": _encoded_body(
+                                        "<html><head><style>.x{}</style></head>"
+                                        "<body><p>Your offer &amp; next steps.</p>"
+                                        "<script>ignore this</script></body></html>"
+                                    )
+                                },
+                            }
+                        ],
+                    },
+                    {
+                        "mimeType": "text/plain",
+                        "filename": "attachment.txt",
+                        "body": {"data": _encoded_body("not email content")},
+                    },
+                ],
+            },
+        },
+    )
+
+    content = adapter.get_message_content("message-1")
+
+    assert content.body_text == "Your offer & next steps."
+
+
+def test_get_message_content_uses_the_declared_text_charset(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    encoded_body = (
+        base64.urlsafe_b64encode("Café".encode("iso-8859-1"))
+        .decode("ascii")
+        .rstrip("=")
+    )
+    adapter = _adapter(
+        monkeypatch,
+        message_response={
+            "id": "message-1",
+            "payload": {
+                "mimeType": "text/plain",
+                "headers": [
+                    {
+                        "name": "Content-Type",
+                        "value": "text/plain; charset=iso-8859-1",
+                    }
+                ],
+                "body": {"data": encoded_body},
+            },
+        },
+    )
+
+    content = adapter.get_message_content("message-1")
+
+    assert content.body_text == "Café"
+
+
+@pytest.mark.parametrize(
+    "response",
+    [
+        {"id": "different-message", "payload": {"headers": []}},
+        {"id": "message-1", "payload": "not-a-payload"},
+        {
+            "id": "message-1",
+            "payload": {
+                "mimeType": "text/plain",
+                "headers": [],
+                "body": {"data": "not base64"},
+            },
+        },
+        {
+            "id": "message-1",
+            "payload": {
+                "mimeType": "text/plain",
+                "headers": [
+                    {
+                        "name": "Content-Type",
+                        "value": "text/plain; charset=unknown-charset",
+                    }
+                ],
+                "body": {"data": _encoded_body("content")},
+            },
+        },
+    ],
+)
+def test_get_message_content_rejects_malformed_provider_data(
+    monkeypatch: pytest.MonkeyPatch,
+    response: object,
+) -> None:
+    adapter = _adapter(monkeypatch, message_response=response)
+
+    with pytest.raises(
+        GmailAPIError,
+        match="gmail_message_content_invalid",
+    ):
+        adapter.get_message_content("message-1")
 
 
 def test_gmail_adapter_rejects_invalid_profile_email(

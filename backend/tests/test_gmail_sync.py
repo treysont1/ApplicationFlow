@@ -9,13 +9,15 @@ from sqlalchemy import create_engine, select
 from sqlalchemy.orm import Session, sessionmaker
 
 from app.database import Base, create_session_factory
+from app.domain.message_prefilter import GMAIL_PREFILTER_TERMS
 from app.integrations.google.gmail import (
     GmailAPIError,
     GmailAdapter,
+    GmailMessageContent,
     GmailMessageMetadata,
     GmailMessagePage,
 )
-from app.models import Email, OAuthAccount, SyncRun, User
+from app.models import Email, EmailClassification, OAuthAccount, SyncRun, User
 from app.security.tokens import TokenCipher
 from app.services.gmail_sync import GmailSyncError, GmailSyncService
 
@@ -411,3 +413,105 @@ def test_sync_retries_transient_calls_and_reports_per_message_failures(
     assert result["status"] == "partial"
     assert result["messages_failed"] == 1
     assert result["error_categories"] == ["gmail_permission_denied"]
+
+
+def test_sync_classifies_only_keyword_candidates_and_skips_already_classified(
+    sync_context: tuple[sessionmaker[Session], TokenCipher, uuid.UUID],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    session_factory, token_cipher, user_id = sync_context
+    now = datetime(2026, 12, 22, 12, 0, tzinfo=UTC)
+    query_calls: list[str] = []
+    content_calls: list[str] = []
+    classifier_inputs: list[str] = []
+
+    class FakeGmailAdapter(GmailAdapter):
+        def __init__(self, credentials: Credentials) -> None:
+            pass
+
+        def list_messages(
+            self,
+            query: str,
+            page_token: str | None = None,
+        ) -> GmailMessagePage:
+            query_calls.append(query)
+            if "{" in query:
+                return GmailMessagePage(("candidate",), None)
+            return GmailMessagePage(("candidate", "metadata-only"), None)
+
+        def get_message_metadata(self, message_id: str) -> GmailMessageMetadata:
+            return _metadata(
+                message_id,
+                datetime(2026, 7, 1, 10, 0, tzinfo=UTC),
+            )
+
+        def get_message_content(self, message_id: str) -> GmailMessageContent:
+            content_calls.append(message_id)
+            return GmailMessageContent(
+                message_id,
+                "Recruiting <jobs@example.com>",
+                "Application update",
+                "Your application is under review.",
+            )
+
+    class FakeClassifier:
+        def classify(self, message_text: str) -> object:
+            classifier_inputs.append(message_text)
+            return {
+                "is_recruiting_related": True,
+                "company": "Example Corp",
+                "role": "Software Engineering Intern",
+                "internship_period": "Summer 2027",
+                "event_type": "application_received",
+                "interview_round": None,
+                "confidence": 0.99,
+            }
+
+    monkeypatch.setattr(
+        "app.services.gmail_sync.TokenLifecycleService.get_fresh_credentials",
+        lambda self, actual_user_id: Credentials(token="access-token"),
+    )
+    monkeypatch.setattr(
+        "app.services.gmail_sync.GmailAdapter",
+        FakeGmailAdapter,
+    )
+    service = GmailSyncService(
+        session_factory,
+        token_cipher,
+        {
+            "GOOGLE_CLIENT_ID": "client-id",
+            "GOOGLE_CLIENT_SECRET": "client-secret",
+        },
+        classifier=FakeClassifier(),
+        clock=lambda: now,
+        sleep=lambda _: None,
+    )
+
+    first_run = service.run_sync(user_id)
+    second_run = service.run_sync(user_id)
+
+    assert first_run["status"] == "completed"
+    assert first_run["messages_inserted"] == 2
+    assert second_run["status"] == "completed"
+    assert second_run["messages_duplicate"] == 2
+    assert len(query_calls) == 4
+    assert "{" not in query_calls[0]
+    assert "{application" in query_calls[1]
+    assert all(term in query_calls[1] for term in GMAIL_PREFILTER_TERMS)
+    assert '"under review"' in query_calls[1]
+    assert content_calls == ["candidate"]
+    assert len(classifier_inputs) == 1
+    assert "Your application is under review." in classifier_inputs[0]
+
+    with session_factory() as db:
+        classifications = db.scalars(select(EmailClassification)).all()
+        email_ids = db.scalars(
+            select(Email.gmail_message_id).order_by(Email.gmail_message_id)
+        ).all()
+    assert email_ids == ["candidate", "metadata-only"]
+    assert len(classifications) == 1
+    assert classifications[0].review_status == "review_required"
+    assert classifications[0].review_reasons == ["human_review_required"]
+    assert "Your application is under review." not in str(
+        classifications[0].ai_result
+    )

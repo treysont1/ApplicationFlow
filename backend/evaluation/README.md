@@ -32,6 +32,16 @@ These are small smoke-test corpora, not statistically representative benchmarks.
 
 The optional runner uses [`mlx-community/Qwen3-4B-4bit`](https://huggingface.co/mlx-community/Qwen3-4B-4bit) at a pinned Hugging Face revision. The model is Apache-2.0 licensed. Its weights are downloaded from Hugging Face on the first run and cached locally; inference runs on the Mac and sends no evaluation messages to an external service.
 
+## Application runtime
+
+Manual Gmail synchronization uses the pinned [`mlx-community/Qwen3-8B-4bit`](https://huggingface.co/mlx-community/Qwen3-8B-4bit) revision `545dc4251c05440727734bcd94334791f6ab0192`. Install the optional runtime dependency in the backend environment on Apple Silicon:
+
+```bash
+.venv/bin/python -m pip install -r requirements-mlx.txt
+```
+
+The first sync with candidate messages downloads the model weights if they are not cached. Email content is fetched only for Gmail keyword-search candidates, parsed and classified in memory, and never sent to an external model or persisted. All valid model results require human review; automatic acceptance is disabled.
+
 From `backend/`, create an isolated environment and install the tested MLX-LM version:
 
 ```bash

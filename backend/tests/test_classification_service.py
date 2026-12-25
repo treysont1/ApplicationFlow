@@ -112,6 +112,68 @@ def test_classifies_transient_text_and_persists_normalized_result(
     assert result["human_correction"] is None
 
 
+@pytest.mark.parametrize(
+    "result",
+    [
+        _extraction(),
+        _extraction(
+            is_recruiting_related=False,
+            company=None,
+            role=None,
+            internship_period=None,
+            event_type=None,
+            interview_round=None,
+        ),
+    ],
+)
+def test_can_require_human_review_for_every_valid_model_result(
+    classification_context: tuple[sessionmaker[Session], uuid.UUID, uuid.UUID],
+    result: dict[str, object],
+) -> None:
+    session_factory, user_id, email_id = classification_context
+    service = ClassificationService(
+        session_factory,
+        FakeClassifier([result]),
+        require_human_review=True,
+    )
+
+    classification = service.classify_email(
+        user_id,
+        email_id,
+        "Transient test message",
+    )
+
+    assert classification["review_status"] == "review_required"
+    assert classification["review_reasons"] == ["human_review_required"]
+
+
+def test_write_guard_can_fence_classification_after_model_inference(
+    classification_context: tuple[sessionmaker[Session], uuid.UUID, uuid.UUID],
+) -> None:
+    session_factory, user_id, email_id = classification_context
+    classifier = FakeClassifier([_extraction()])
+    service = ClassificationService(session_factory, classifier)
+
+    def reject_write(_: Session) -> None:
+        raise ClassificationWorkflowError("sync_run_not_active")
+
+    with pytest.raises(
+        ClassificationWorkflowError,
+        match="sync_run_not_active",
+    ):
+        service.classify_email(
+            user_id,
+            email_id,
+            "Transient test message",
+            write_guard=reject_write,
+        )
+
+    with session_factory() as db:
+        classifications = db.scalars(select(EmailClassification)).all()
+    assert classifier.message_texts == ["Transient test message"]
+    assert classifications == []
+
+
 def test_malformed_output_is_queued_without_persisting_provider_payload(
     classification_context: tuple[sessionmaker[Session], uuid.UUID, uuid.UUID],
 ) -> None:

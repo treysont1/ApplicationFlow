@@ -8,6 +8,7 @@ from werkzeug.exceptions import BadRequest, UnsupportedMediaType
 
 from app.config import validate_google_oauth_settings
 from app.api.session_auth import current_user_id
+from app.integrations.mlx import MLXStructuredClassifier
 from app.models import OAuthAccount, SyncRun
 from app.security.tokens import TokenCipher
 from app.services.gmail_sync import GmailSyncError, GmailSyncService
@@ -57,10 +58,15 @@ def _configured_sync_service() -> GmailSyncService | None:
     token_cipher = TokenCipher(
         str(current_app.config["GOOGLE_TOKEN_ENCRYPTION_KEY"])
     )
+    classifier = current_app.extensions.get("mlx_classifier")
+    if not isinstance(classifier, MLXStructuredClassifier):
+        classifier = MLXStructuredClassifier()
+        current_app.extensions["mlx_classifier"] = classifier
     return GmailSyncService(
         session_factory,
         token_cipher,
         current_app.config,
+        classifier=classifier,
     )
 
 

@@ -70,7 +70,7 @@ def test_sync_endpoint_passes_extended_lookback_confirmation(
     calls: list[tuple[uuid.UUID, int, bool]] = []
 
     class FakeSyncService:
-        def __init__(self, *args: object) -> None:
+        def __init__(self, *args: object, **kwargs: object) -> None:
             pass
 
         def run_sync(
@@ -117,7 +117,7 @@ def test_sync_endpoint_rejects_long_lookback_without_confirmation(
     client, _, _, user_id = sync_api_client
 
     class FakeSyncService:
-        def __init__(self, *args: object) -> None:
+        def __init__(self, *args: object, **kwargs: object) -> None:
             pass
 
         def run_sync(

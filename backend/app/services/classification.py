@@ -1,3 +1,4 @@
+from collections.abc import Callable
 import uuid
 
 from sqlalchemy import select
@@ -24,15 +25,20 @@ class ClassificationService:
         self,
         session_factory: sessionmaker[Session],
         classifier: StructuredClassifier | None = None,
+        *,
+        require_human_review: bool = False,
     ) -> None:
         self._session_factory = session_factory
         self._classifier = classifier
+        self._require_human_review = require_human_review
 
     def classify_email(
         self,
         user_id: uuid.UUID,
         email_id: uuid.UUID,
         message_text: str,
+        *,
+        write_guard: Callable[[Session], None] | None = None,
     ) -> dict[str, object]:
         if not isinstance(message_text, str) or not message_text.strip():
             raise ClassificationWorkflowError("message_content_invalid")
@@ -44,7 +50,14 @@ class ClassificationService:
             raw_result = self._classifier.classify(message_text)
         except LLMAdapterError as error:
             raise ClassificationWorkflowError(
-                "classification_provider_unavailable"
+                error.code
+                if error.code
+                in {
+                    "mlx_dependency_missing",
+                    "mlx_inference_failed",
+                    "mlx_model_load_failed",
+                }
+                else "classification_provider_unavailable"
             ) from error
 
         try:
@@ -56,6 +69,8 @@ class ClassificationService:
             review_reasons = assess_extraction(extraction)
 
         with self._session_factory.begin() as db:
+            if write_guard is not None:
+                write_guard(db)
             email = self._owned_email(db, user_id, email_id, lock=True)
             classification = db.scalar(
                 select(EmailClassification)
@@ -75,6 +90,8 @@ class ClassificationService:
             if extraction is not None:
                 classification.ai_result = extraction.to_dict()
             if classification.human_correction is None:
+                if self._require_human_review and not review_reasons:
+                    review_reasons = ("human_review_required",)
                 classification.review_status = (
                     "accepted" if not review_reasons else "review_required"
                 )
