@@ -87,7 +87,7 @@ The application-list API publishes the canonical event type values, and the fron
 
 ### Analytics
 
-The dashboard supports inclusive application-date ranges in the user's local timezone, company, and current-status filters. Convert local date boundaries to UTC for querying event timestamps. An application's cohort date is the time of its active `application_received` event; if none exists, use the earliest active recorded event. If no active recorded event exists, omit that application from date-filtered results. Without a date filter, users can independently include eventless applications in the Sankey and in metric denominators; both options default to off. Eventless applications have no current status and do not match a current-status filter.
+The authenticated `GET /api/analytics` endpoint accepts inclusive application-date ranges in the user's local timezone, company, and current-status filters. Date filters require an IANA `timezone`; without date filters it defaults to UTC. Convert local date boundaries to UTC for querying event timestamps. An application's cohort date is the time of its active `application_received` event; if none exists, use the earliest active recorded event. If no active recorded event exists, omit that application from date-filtered results. Without a date filter, users can independently include eventless applications in the Sankey and in metric denominators; both options default to off. Eventless applications have no current status and do not match a current-status filter.
 
 Use unique applications for all counts. Conversion and outcome rates exclude incomplete applications, while the Sankey includes them. The agreed metrics are:
 
