@@ -12,7 +12,8 @@
 ## Phase 1: Project foundation
 
 - Establish React/TypeScript and Flask application entry points.
-- Configure PostgreSQL and SQLAlchemy.
+- Configure SQLite and SQLAlchemy for the single-user MVP; keep PostgreSQL as
+  a future option if expansion requires it.
 - Add database migrations and local configuration conventions.
 - Define API and error-response patterns.
 - Establish backend and frontend test commands.
@@ -76,6 +77,7 @@
 - Review privacy boundaries, secret handling, and access checks.
 - Add useful non-sensitive operational logging.
 - Verify database constraints and migration behavior.
+- Exercise SQLite write contention, overlapping synchronization, and stale-run recovery. Reassess PostgreSQL before adding multiple app instances or materially increasing concurrent writes.
 - Add a small end-to-end test for connect → sync → review → application history → analytics.
 
 Do not add account deletion, background queues, Gmail push notifications, real-time sync, or multi-user collaboration as MVP requirements. Revisit them only when product needs are established.
@@ -99,7 +101,8 @@ Do not add account deletion, background queues, Gmail push notifications, real-t
 ### Backend integration tests
 
 - Flask endpoints and authorization boundaries.
-- SQLAlchemy persistence, constraints, and migrations against PostgreSQL.
+- SQLAlchemy persistence, constraints, and migrations against SQLite for the MVP.
+- When adopting PostgreSQL, validate its migrations, constraints, and synchronization behavior against PostgreSQL before switching deployments.
 - Gmail and LLM adapters using fakes or mocks.
 - Credential handling without logging secrets.
 - Transactional persistence of classifications, links, and events.

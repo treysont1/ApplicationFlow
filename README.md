@@ -30,7 +30,7 @@ ApplicationFlow is a full-stack application that automatically identifies intern
 ## Technical Stack
 - React + TypeScript
 - Python + Flask
-- PostgreSQL
+- SQLite for the single-user MVP; PostgreSQL may be adopted if future expansion requires it
 - SQLAlchemy
 - Gmail API
 - LLM structured extraction
@@ -74,7 +74,7 @@ The Gmail read-only scope is classified by Google as restricted. External produc
 - Python 3.11 or newer
 - Node.js 20.19+ or 22.12+
 - npm
-- PostgreSQL for database and migration work; the API liveness check does not require a database connection
+- SQLite for database and migration work; the API liveness check does not require a database connection
 
 ### Start the backend
 
@@ -105,7 +105,7 @@ Open the local URL printed by Vite. Its `/api` development proxy forwards reques
 
 ### Database configuration
 
-The Phase 1 backend includes SQLAlchemy and Alembic configuration but no domain models or database migrations. Set `DATABASE_URL` in the environment when using database or migration commands. Use a PostgreSQL SQLAlchemy URL with the `postgresql+psycopg` driver. Keep local credentials out of source control. Starting Flask and checking `/api/health` do not require a database. Run Alembic commands from `backend/` after a local PostgreSQL database and the first schema migration are available.
+The backend uses SQLAlchemy and Alembic with SQLite for the single-user MVP. The example `.env` uses `sqlite+pysqlite:///./applicationflow.sqlite`; when running backend or migration commands, run them from `backend/` so the database file is created there. SQLite foreign-key enforcement is enabled by the application. The local database file is ignored by Git and may contain sensitive application metadata and encrypted OAuth tokens, so protect it and its backups. SQLite serializes writes and does not provide row-level `SELECT ... FOR UPDATE` locking; keep the MVP deployment to one application instance and test overlapping synchronization behavior. If expansion requires PostgreSQL, plan and validate a data migration rather than only changing `DATABASE_URL`. Starting Flask and checking `/api/health` do not require a database connection.
 
 Generate `FLASK_SECRET_KEY` and `GOOGLE_TOKEN_ENCRYPTION_KEY` locally, keep them distinct, and store them only in the ignored `.env` file. For example, use Python's `secrets.token_urlsafe(32)` for the Flask key and `cryptography.fernet.Fernet.generate_key()` for the token encryption key. Do not paste generated values into source files, commits, or chat.
 

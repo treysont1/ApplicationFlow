@@ -10,8 +10,9 @@ This document describes the approved MVP direction. It does not specify deployme
 
 - Frontend: React and TypeScript
 - Backend: Python and Flask
-- Database: PostgreSQL
-- ORM and migrations: SQLAlchemy; use a migration tool compatible with the project when implementation begins
+- Database: SQLite for the single-user MVP; PostgreSQL is a future option if
+  expansion creates a need for greater concurrency or multi-instance deployment
+- ORM and migrations: SQLAlchemy and Alembic
 - Email: Gmail API with read-only OAuth access
 - Classification: LLM structured extraction behind an integration boundary
 - Visualization: Chart.js with Sankey visualization support
@@ -33,7 +34,7 @@ Application and domain services
    |             |              |
  Gmail adapter  LLM adapter  Analytics
         |
- PostgreSQL via SQLAlchemy
+ SQLite via SQLAlchemy
 ```
 
 The backend is responsible for OAuth interactions, Gmail synchronization, classification validation, application grouping, event history, and analytics aggregation. The frontend presents applications, review actions, history, and analytics.
@@ -41,6 +42,22 @@ The backend is responsible for OAuth interactions, Gmail synchronization, classi
 Keep API handlers focused on request validation, authorization, service invocation, and response formatting. Put workflow and domain rules in services rather than route handlers. Keep Gmail and LLM integrations behind adapters so business logic and tests do not depend on external providers.
 
 No queue, distributed service, webhook subscription, or real-time synchronization is required for the MVP. Gmail synchronization is manual. Revisit background processing only if measured sync duration or reliability makes synchronous/manual processing unsuitable.
+
+### Database choice
+
+Use SQLite for the single-user MVP. The application enables SQLite foreign-key
+enforcement on every application database connection, and the schema migrations
+support SQLite. Keep the initial deployment to one application instance and
+serialize write-heavy work such as synchronization. SQLite permits only one
+writer at a time, and SQLAlchemy's `with_for_update()` does not provide
+row-level locking with SQLite; test overlapping synchronization and recovery
+behavior rather than assuming PostgreSQL locking semantics.
+
+Revisit PostgreSQL if the product expands to multiple users or application
+instances, or if measured write contention exceeds what SQLite can handle. A
+database change requires a deliberate data migration and validation of schema,
+constraints, and synchronization behavior; it is not just a connection-string
+change.
 
 ## Main workflows
 

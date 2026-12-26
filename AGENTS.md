@@ -17,7 +17,8 @@ See:
 
 - Frontend: React + TypeScript
 - Backend: Python + Flask
-- Database: PostgreSQL
+- Database: SQLite for the single-user MVP; PostgreSQL is a future option if
+  expansion requires greater concurrency or multi-instance deployment
 - ORM: SQLAlchemy
 - Email: Gmail API with read-only Google OAuth
 - Classification: LLM structured extraction behind an integration boundary
@@ -37,6 +38,7 @@ Do not introduce additional frameworks, services, or dependencies without a conc
 - Preserve AI extraction and human corrections separately. Human corrections are authoritative and must survive reprocessing.
 - Keep Gmail message ID and received timestamp for deduplication; do not persist email body content.
 - Make synchronization and classification idempotent.
+- Keep the MVP database deployment to one application instance; SQLite serializes writes and does not provide row-level `with_for_update()` locks.
 - “Ghosted” is deferred from the MVP. Rejection and withdrawal are terminal; a new position or internship period is a new application.
 - Do not assume the LLM provider, incomplete-state semantics, date cohort definition, or any undecided schema rules. Consult the architecture documents and ask before making a decision that materially affects them.
 
@@ -56,7 +58,7 @@ Do not introduce additional frameworks, services, or dependencies without a conc
 - Add focused tests for new behavior and bug fixes.
 - Use unit tests for domain rules including grouping, status derivation, validation, and analytics calculations.
 - Test Gmail/LLM integrations through fakes or mocks; tests must not modify real user email.
-- Test persistence constraints and migrations with PostgreSQL for database-sensitive behavior.
+- Test persistence constraints and migrations with SQLite for the MVP; test with PostgreSQL before adopting it as a future database.
 - Verify idempotency, overlapping sync, malformed extraction output, low-confidence results, and human corrections across reprocessing.
 - Test frontend success, loading, empty, and error states for changed flows.
 - Run the smallest relevant test/lint/type-check commands after changes and report what was run.

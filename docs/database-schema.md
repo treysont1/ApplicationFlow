@@ -2,7 +2,10 @@
 
 ## Scope
 
-This describes the Phase 4 SQLAlchemy relational model and its integrity rules. Production uses PostgreSQL; SQLite is also used for focused tests and migration compatibility. The schema preserves the stated privacy, history, ownership, and idempotency requirements.
+This describes the SQLAlchemy relational model and its integrity rules. The
+single-user MVP uses SQLite; PostgreSQL may be adopted later if product
+expansion or write concurrency warrants it. The schema preserves the stated
+privacy, history, ownership, and idempotency requirements.
 
 Do not store email body content. Retain Gmail message ID and received timestamp for deduplication and processing provenance.
 
@@ -234,6 +237,7 @@ emails many --- many applications (normally one application per email; multiple 
 - Make manual corrections durable and authoritative across reprocessing.
 - Use foreign keys and suitable deletion behavior; avoid deleting application history as an accidental side effect of disconnecting Gmail.
 - Keep current status derived from event history until a measured performance need justifies a cache.
+- SQLite serializes writes and does not implement row-level `SELECT ... FOR UPDATE` locking. Keep the MVP deployment to one application instance, and verify overlapping synchronization and stale-run recovery against SQLite. Revisit PostgreSQL if concurrency needs exceed these constraints.
 
 ## Analytics semantics
 
