@@ -3,13 +3,16 @@ from datetime import UTC, datetime
 import uuid
 
 import pytest
+from cryptography.fernet import Fernet
 from flask.testing import FlaskClient
 from sqlalchemy import create_engine
 from sqlalchemy.orm import Session, sessionmaker
 
 from app import create_app
 from app.database import Base, create_session_factory
+from app.integrations.google.gmail import GmailAPIError, GmailMessageContent
 from app.models import Email, EmailClassification, OAuthAccount, User
+from app.services.google_tokens import TokenLifecycleService
 
 
 @pytest.fixture
@@ -23,7 +26,15 @@ def classification_api_context() -> Iterator[
     user_id = uuid.uuid4()
     email_id = uuid.uuid4()
     classification_id = uuid.uuid4()
-    app.config.update(TESTING=True, SECRET_KEY="test-secret")
+    app.config.update(
+        TESTING=True,
+        SECRET_KEY="test-secret",
+        GOOGLE_CLIENT_ID="test-client",
+        GOOGLE_CLIENT_SECRET="test-secret",
+        GOOGLE_REDIRECT_URI="http://localhost:5000/api/auth/google/callback",
+        FRONTEND_URL="http://localhost:5173",
+        GOOGLE_TOKEN_ENCRYPTION_KEY=Fernet.generate_key().decode("ascii"),
+    )
     app.extensions["db_session_factory"] = session_factory
 
     with session_factory.begin() as db:
@@ -107,6 +118,187 @@ def test_review_queue_requires_authentication(
     assert response.json["error"] == "authentication_required"
 
 
+def test_review_preview_and_correction_complete_review_loop(
+    classification_api_context: tuple[
+        FlaskClient,
+        sessionmaker[Session],
+        uuid.UUID,
+        uuid.UUID,
+    ],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    client, session_factory, user_id, classification_id = (
+        classification_api_context
+    )
+    _sign_in(client, user_id)
+    requested_message_ids: list[str] = []
+
+    def fresh_credentials(
+        _service: TokenLifecycleService,
+        requested_user_id: uuid.UUID,
+    ) -> object:
+        assert requested_user_id == user_id
+        return object()
+
+    class FakeGmailAdapter:
+        def __init__(self, _credentials: object) -> None:
+            pass
+
+        def get_message_content(self, message_id: str) -> GmailMessageContent:
+            requested_message_ids.append(message_id)
+            return GmailMessageContent(
+                message_id=message_id,
+                sender="Recruiting <jobs@example.com>",
+                subject="Application update",
+                body_text="Your application is under review.",
+            )
+
+    monkeypatch.setattr(
+        TokenLifecycleService,
+        "get_fresh_credentials",
+        fresh_credentials,
+    )
+    monkeypatch.setattr(
+        "app.services.classification_preview.GmailAdapter",
+        FakeGmailAdapter,
+    )
+
+    queue_response = client.get("/api/classifications/review")
+    assert queue_response.status_code == 200
+    assert len(queue_response.json["classifications"]) == 1
+    assert requested_message_ids == []
+
+    preview_response = client.get(
+        f"/api/classifications/{classification_id}/preview"
+    )
+    assert preview_response.status_code == 200
+    assert preview_response.headers["Cache-Control"] == "no-store"
+    assert preview_response.json["preview"] == {
+        "sender": "Recruiting <jobs@example.com>",
+        "subject": "Application update",
+        "body_text": "Your application is under review.",
+        "received_at": "2026-12-01T00:00:00",
+    }
+    assert requested_message_ids == ["message-id"]
+
+    correction = _valid_correction()
+    correction["role"] = "Platform Engineering Intern"
+    correction_response = client.put(
+        f"/api/classifications/{classification_id}/correction",
+        json={"correction": correction},
+    )
+    assert correction_response.status_code == 200
+    assert correction_response.json["classification"]["current_result"] == correction
+
+    remaining_queue = client.get("/api/classifications/review")
+    assert remaining_queue.json == {"classifications": []}
+    with session_factory() as db:
+        classification = db.get(EmailClassification, classification_id)
+        assert classification is not None
+        assert classification.ai_result is not None
+        assert classification.ai_result["role"] is None
+        assert classification.human_correction == correction
+        assert "Your application is under review." not in str(
+            classification.ai_result
+        )
+        assert "Your application is under review." not in str(
+            classification.human_correction
+        )
+
+
+def test_review_preview_requires_authentication(
+    classification_api_context: tuple[
+        FlaskClient,
+        sessionmaker[Session],
+        uuid.UUID,
+        uuid.UUID,
+    ],
+) -> None:
+    client, _, _, classification_id = classification_api_context
+
+    response = client.get(
+        f"/api/classifications/{classification_id}/preview"
+    )
+
+    assert response.status_code == 401
+    assert response.json["error"] == "authentication_required"
+
+
+def test_review_preview_does_not_fetch_another_users_message(
+    classification_api_context: tuple[
+        FlaskClient,
+        sessionmaker[Session],
+        uuid.UUID,
+        uuid.UUID,
+    ],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    client, _, _, classification_id = classification_api_context
+    _sign_in(client, uuid.uuid4())
+
+    def unexpected_credentials(
+        _service: TokenLifecycleService,
+        _user_id: uuid.UUID,
+    ) -> object:
+        raise AssertionError("Credentials must not be requested.")
+
+    monkeypatch.setattr(
+        TokenLifecycleService,
+        "get_fresh_credentials",
+        unexpected_credentials,
+    )
+
+    response = client.get(
+        f"/api/classifications/{classification_id}/preview"
+    )
+
+    assert response.status_code == 404
+    assert response.json["error"] == "classification_not_found"
+
+
+def test_review_preview_reports_missing_gmail_message(
+    classification_api_context: tuple[
+        FlaskClient,
+        sessionmaker[Session],
+        uuid.UUID,
+        uuid.UUID,
+    ],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    client, _, user_id, classification_id = classification_api_context
+    _sign_in(client, user_id)
+
+    def fresh_credentials(
+        _service: TokenLifecycleService,
+        _user_id: uuid.UUID,
+    ) -> object:
+        return object()
+
+    class MissingGmailAdapter:
+        def __init__(self, _credentials: object) -> None:
+            pass
+
+        def get_message_content(self, _message_id: str) -> GmailMessageContent:
+            raise GmailAPIError("gmail_resource_not_found", 404)
+
+    monkeypatch.setattr(
+        TokenLifecycleService,
+        "get_fresh_credentials",
+        fresh_credentials,
+    )
+    monkeypatch.setattr(
+        "app.services.classification_preview.GmailAdapter",
+        MissingGmailAdapter,
+    )
+
+    response = client.get(
+        f"/api/classifications/{classification_id}/preview"
+    )
+
+    assert response.status_code == 404
+    assert response.json["error"] == "gmail_message_not_found"
+
+
 def test_review_queue_returns_only_user_owned_classifications(
     classification_api_context: tuple[
         FlaskClient,
@@ -158,6 +350,38 @@ def test_correction_api_makes_human_result_authoritative(
     assert classification["current_result"] == _valid_correction()
     assert classification["review_reasons"] == []
     assert response.headers["Cache-Control"] == "no-store"
+
+
+def test_correction_api_can_confirm_a_non_recruiting_message(
+    classification_api_context: tuple[
+        FlaskClient,
+        sessionmaker[Session],
+        uuid.UUID,
+        uuid.UUID,
+    ],
+) -> None:
+    client, _, user_id, classification_id = classification_api_context
+    _sign_in(client, user_id)
+    correction = {
+        "is_recruiting_related": False,
+        "company": None,
+        "role": None,
+        "internship_period": None,
+        "event_type": None,
+        "interview_round": None,
+    }
+
+    response = client.put(
+        f"/api/classifications/{classification_id}/correction",
+        json={"correction": correction},
+    )
+
+    assert response.status_code == 200
+    assert response.json["classification"]["review_status"] == "corrected"
+    assert response.json["classification"]["current_result"] == correction
+    assert client.get("/api/classifications/review").json == {
+        "classifications": []
+    }
 
 
 def test_correction_api_rejects_incomplete_and_foreign_corrections(

@@ -7,9 +7,15 @@ from sqlalchemy.orm import Session, sessionmaker
 from werkzeug.exceptions import BadRequest, UnsupportedMediaType
 
 from app.api.session_auth import current_user_id
+from app.config import validate_google_oauth_settings
+from app.security.tokens import TokenCipher
 from app.services.classification import (
     ClassificationService,
     ClassificationWorkflowError,
+)
+from app.services.classification_preview import (
+    ClassificationPreviewError,
+    ClassificationPreviewService,
 )
 
 
@@ -49,6 +55,35 @@ def _service_or_error() -> ClassificationService | tuple[Response, int]:
     return ClassificationService(session_factory)
 
 
+def _preview_service_or_error() -> (
+    ClassificationPreviewService | tuple[Response, int]
+):
+    session_factory = _session_factory()
+    if session_factory is None:
+        return _error_response(
+            "database_not_configured",
+            "Configure the database before accessing message previews.",
+            503,
+        )
+    try:
+        validate_google_oauth_settings(current_app.config)
+        token_cipher = TokenCipher(
+            str(current_app.config["GOOGLE_TOKEN_ENCRYPTION_KEY"])
+        )
+    except RuntimeError:
+        current_app.logger.error("Gmail preview configuration is invalid.")
+        return _error_response(
+            "gmail_configuration_invalid",
+            "Gmail preview is not configured.",
+            503,
+        )
+    return ClassificationPreviewService(
+        session_factory,
+        token_cipher,
+        current_app.config,
+    )
+
+
 def _workflow_error(error: ClassificationWorkflowError) -> tuple[Response, int]:
     if error.code in {"invalid_extraction", "incomplete_correction"}:
         return _error_response(
@@ -65,6 +100,50 @@ def _workflow_error(error: ClassificationWorkflowError) -> tuple[Response, int]:
     return _error_response(
         "classification_unavailable",
         "The classification request could not be completed.",
+        503,
+    )
+
+
+def _preview_error(error: ClassificationPreviewError) -> tuple[Response, int]:
+    if error.code == "classification_not_found":
+        return _error_response(
+            "classification_not_found",
+            "The classification is not available for review.",
+            404,
+        )
+    if error.code == "google_account_not_found":
+        return _error_response(
+            "google_account_not_found",
+            "Connect Gmail to preview this message.",
+            404,
+        )
+    if error.code == "reauthorization_required":
+        return _error_response(
+            "reauthorization_required",
+            "Reconnect Gmail to preview this message.",
+            409,
+        )
+    if error.code == "gmail_message_not_found":
+        return _error_response(
+            "gmail_message_not_found",
+            "This message is no longer available in Gmail.",
+            404,
+        )
+    if error.code == "gmail_permission_denied":
+        return _error_response(
+            "gmail_permission_denied",
+            "Gmail did not allow access to this message.",
+            403,
+        )
+    if error.code == "gmail_message_content_invalid":
+        return _error_response(
+            "gmail_message_content_unavailable",
+            "The message content could not be displayed.",
+            502,
+        )
+    return _error_response(
+        "gmail_preview_unavailable",
+        "The message preview could not be loaded. Try again.",
         503,
     )
 
@@ -88,6 +167,33 @@ def list_review_required() -> tuple[Response, int] | Response:
             503,
         )
     return _no_store_json({"classifications": classifications})
+
+
+@classifications_blueprint.get(
+    "/classifications/<uuid:classification_id>/preview"
+)
+def get_review_preview(
+    classification_id: uuid.UUID,
+) -> tuple[Response, int] | Response:
+    user_id = current_user_id()
+    if user_id is None:
+        return _error_response("authentication_required", "Sign in first.", 401)
+
+    service = _preview_service_or_error()
+    if isinstance(service, tuple):
+        return service
+    try:
+        preview = service.get_preview(user_id, classification_id)
+    except ClassificationPreviewError as error:
+        return _preview_error(error)
+    except SQLAlchemyError:
+        current_app.logger.error("Classification message preview lookup failed.")
+        return _error_response(
+            "database_unavailable",
+            "The message preview could not be loaded.",
+            503,
+        )
+    return _no_store_json({"preview": preview})
 
 
 @classifications_blueprint.put(

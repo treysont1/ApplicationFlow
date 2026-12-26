@@ -40,9 +40,9 @@
 - Validate output shape and values before use.
 - Apply the fixed `0.80` confidence threshold and validate required fields. All model results currently require human review, including complete high-confidence and non-recruiting results. Keep automatic acceptance disabled pending a new untouched evaluation and a later product decision.
 - Preserve AI output and human correction, with correction authoritative.
-- Keep incomplete as a review/data-quality state, separate from recruiting status, and provide a review workflow.
+- Keep incomplete as a review/data-quality state, separate from recruiting status. Provide a review queue with on-demand plain-text Gmail previews and actions to confirm, correct, or mark a message non-recruiting; require an explicit choice to proceed if the preview is unavailable. Do not persist or log message bodies.
 
-**Exit condition:** malformed, low-confidence, or under-specified results cannot silently become canonical application data.
+**Exit condition:** every model result can be reviewed against its original message; human confirmation, correction, or non-recruiting decisions persist and remain authoritative after later synchronization.
 
 ## Phase 4: Application grouping and event history
 

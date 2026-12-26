@@ -181,7 +181,13 @@ function syncFailureMessage(
   return 'The sync completed with errors. Run sync again to retry.'
 }
 
-export default function GmailSyncPanel() {
+type GmailSyncPanelProps = {
+  onSyncCompleted: () => void
+}
+
+export default function GmailSyncPanel({
+  onSyncCompleted,
+}: GmailSyncPanelProps) {
   const [syncState, setSyncState] = useState<SyncPanelState>({
     kind: 'loading',
   })
@@ -312,6 +318,9 @@ export default function GmailSyncPanel() {
         syncRun: body.sync_run,
       })
       setReauthorizationRequired(false)
+      if (body.sync_run.status !== 'running') {
+        onSyncCompleted()
+      }
     } catch (error) {
       const requiresReauthorization =
         error instanceof ApiError && error.code === 'reauthorization_required'
