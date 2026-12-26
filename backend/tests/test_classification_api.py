@@ -5,13 +5,13 @@ import uuid
 import pytest
 from cryptography.fernet import Fernet
 from flask.testing import FlaskClient
-from sqlalchemy import create_engine
+from sqlalchemy import create_engine, select
 from sqlalchemy.orm import Session, sessionmaker
 
 from app import create_app
 from app.database import Base, create_session_factory
 from app.integrations.google.gmail import GmailAPIError, GmailMessageContent
-from app.models import Email, EmailClassification, OAuthAccount, User
+from app.models import Application, Email, EmailClassification, OAuthAccount, User
 from app.services.google_tokens import TokenLifecycleService
 
 
@@ -56,6 +56,7 @@ def classification_api_context() -> Iterator[
         email = Email(
             id=email_id,
             oauth_account_id=account.id,
+            user_id=account.user_id,
             gmail_message_id="message-id",
             received_at=datetime(2026, 12, 1, tzinfo=UTC),
         )
@@ -352,6 +353,34 @@ def test_correction_api_makes_human_result_authoritative(
     assert response.headers["Cache-Control"] == "no-store"
 
 
+def test_correction_api_rejects_text_over_storage_limit_before_persistence(
+    classification_api_context: tuple[
+        FlaskClient,
+        sessionmaker[Session],
+        uuid.UUID,
+        uuid.UUID,
+    ],
+) -> None:
+    client, session_factory, user_id, classification_id = (
+        classification_api_context
+    )
+    _sign_in(client, user_id)
+    correction = _valid_correction()
+    correction["company"] = "x" * 256
+
+    response = client.put(
+        f"/api/classifications/{classification_id}/correction",
+        json={"correction": correction},
+    )
+
+    assert response.status_code == 400
+    assert response.json["error"] == "invalid_correction"
+    with session_factory() as db:
+        classification = db.get(EmailClassification, classification_id)
+        assert classification is not None
+        assert classification.human_correction is None
+
+
 def test_correction_api_can_confirm_a_non_recruiting_message(
     classification_api_context: tuple[
         FlaskClient,
@@ -382,6 +411,37 @@ def test_correction_api_can_confirm_a_non_recruiting_message(
     assert client.get("/api/classifications/review").json == {
         "classifications": []
     }
+
+
+def test_correction_api_can_explicitly_confirm_an_incomplete_application(
+    classification_api_context: tuple[
+        FlaskClient,
+        sessionmaker[Session],
+        uuid.UUID,
+        uuid.UUID,
+    ],
+) -> None:
+    client, session_factory, user_id, classification_id = (
+        classification_api_context
+    )
+    _sign_in(client, user_id)
+    correction = _valid_correction()
+    correction["role"] = None
+
+    response = client.put(
+        f"/api/classifications/{classification_id}/correction",
+        json={"correction": correction, "confirm_incomplete": True},
+    )
+
+    assert response.status_code == 200
+    assert response.json["classification"]["review_status"] == "corrected"
+    with session_factory() as db:
+        applications = db.scalars(
+            select(Application).where(Application.user_id == user_id)
+        ).all()
+    assert len(applications) == 1
+    assert applications[0].role is None
+    assert applications[0].internship_period == "Summer 2027"
 
 
 def test_correction_api_rejects_incomplete_and_foreign_corrections(

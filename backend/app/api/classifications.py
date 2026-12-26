@@ -20,7 +20,7 @@ from app.services.classification_preview import (
 
 
 classifications_blueprint = Blueprint("classifications", __name__)
-_ALLOWED_CORRECTION_FIELDS = {"correction"}
+_ALLOWED_CORRECTION_FIELDS = {"correction", "confirm_incomplete"}
 
 
 def _session_factory() -> sessionmaker[Session] | None:
@@ -212,7 +212,12 @@ def save_correction(
         return _error_response("invalid_json", "Send a JSON request body.", 400)
     if (
         not isinstance(payload, Mapping)
-        or set(payload) != _ALLOWED_CORRECTION_FIELDS
+        or "correction" not in payload
+        or not set(payload) <= _ALLOWED_CORRECTION_FIELDS
+        or (
+            "confirm_incomplete" in payload
+            and not isinstance(payload["confirm_incomplete"], bool)
+        )
     ):
         return _error_response(
             "invalid_request",
@@ -228,6 +233,7 @@ def save_correction(
             user_id,
             classification_id,
             payload["correction"],
+            confirm_incomplete=payload.get("confirm_incomplete", False),
         )
     except ClassificationWorkflowError as error:
         return _workflow_error(error)
