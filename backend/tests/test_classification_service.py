@@ -45,6 +45,7 @@ def classification_context() -> Iterator[
             Email(
                 id=email_id,
                 oauth_account_id=account.id,
+                user_id=account.user_id,
                 gmail_message_id="gmail-message",
                 received_at=datetime(2026, 12, 1, tzinfo=UTC),
             )

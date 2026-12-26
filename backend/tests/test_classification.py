@@ -6,6 +6,11 @@ from app.domain.classification import (
     parse_extraction_result,
     parse_human_correction,
 )
+from app.domain.application_events import (
+    MAX_COMPANY_LENGTH,
+    MAX_PERIOD_LENGTH,
+    MAX_ROLE_LENGTH,
+)
 
 
 def _result(**overrides: object) -> dict[str, object]:
@@ -135,3 +140,25 @@ def test_human_correction_rejects_missing_application_identity() -> None:
                 "interview_round": None,
             }
         )
+
+
+@pytest.mark.parametrize(
+    ("field", "maximum"),
+    [
+        ("company", MAX_COMPANY_LENGTH),
+        ("role", MAX_ROLE_LENGTH),
+        ("internship_period", MAX_PERIOD_LENGTH),
+    ],
+)
+def test_classification_text_accepts_maximum_length_and_rejects_overflow(
+    field: str,
+    maximum: int,
+) -> None:
+    assert parse_extraction_result(_result(**{field: "x" * maximum}))
+    with pytest.raises(ClassificationInputError, match="invalid_extraction"):
+        parse_extraction_result(_result(**{field: "x" * (maximum + 1)}))
+
+
+def test_classification_text_rejects_normalized_value_that_exceeds_storage_limit() -> None:
+    with pytest.raises(ClassificationInputError, match="invalid_extraction"):
+        parse_extraction_result(_result(company=f"{'x' * 254}ß"))

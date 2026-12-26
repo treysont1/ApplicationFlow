@@ -1,19 +1,17 @@
 from collections.abc import Mapping
 from dataclasses import dataclass
 import math
-from typing import Literal
+
+from app.domain.application_events import (
+    EVENT_TYPE_VALUES,
+    EventType,
+    MAX_COMPANY_LENGTH,
+    MAX_PERIOD_LENGTH,
+    MAX_ROLE_LENGTH,
+)
 
 
 CONFIDENCE_THRESHOLD = 0.80
-EventType = Literal[
-    "application_received",
-    "under_review",
-    "online_assessment",
-    "interview",
-    "rejected",
-    "offer",
-    "withdrawn",
-]
 _FIELD_NAMES = {
     "is_recruiting_related",
     "company",
@@ -22,17 +20,6 @@ _FIELD_NAMES = {
     "event_type",
     "interview_round",
 }
-EVENT_TYPE_VALUES: dict[str, EventType] = {
-    "application_received": "application_received",
-    "under_review": "under_review",
-    "online_assessment": "online_assessment",
-    "interview": "interview",
-    "rejected": "rejected",
-    "offer": "offer",
-    "withdrawn": "withdrawn",
-}
-
-
 class ClassificationInputError(ValueError):
     def __init__(self, code: str) -> None:
         super().__init__(code)
@@ -71,12 +58,17 @@ class ExtractionResult:
         }
 
 
-def _optional_text(value: object) -> str | None:
+def _optional_text(value: object, max_length: int) -> str | None:
     if value is None:
         return None
     if not isinstance(value, str):
         raise ClassificationInputError("invalid_extraction")
     normalized = value.strip()
+    if (
+        len(normalized) > max_length
+        or len(" ".join(normalized.split()).casefold()) > max_length
+    ):
+        raise ClassificationInputError("invalid_extraction")
     return normalized or None
 
 
@@ -106,9 +98,12 @@ def _parse_fields(value: object) -> ClassificationFields:
 
     return ClassificationFields(
         is_recruiting_related=is_recruiting_related,
-        company=_optional_text(value["company"]),
-        role=_optional_text(value["role"]),
-        internship_period=_optional_text(value["internship_period"]),
+        company=_optional_text(value["company"], MAX_COMPANY_LENGTH),
+        role=_optional_text(value["role"], MAX_ROLE_LENGTH),
+        internship_period=_optional_text(
+            value["internship_period"],
+            MAX_PERIOD_LENGTH,
+        ),
         event_type=event_type,
         interview_round=raw_interview_round,
     )
@@ -174,9 +169,21 @@ def assess_extraction(result: ExtractionResult) -> tuple[str, ...]:
     return assess_fields(result.fields, result.confidence)
 
 
-def parse_human_correction(value: object) -> ClassificationFields:
+def parse_human_correction(
+    value: object,
+    *,
+    allow_incomplete: bool = False,
+) -> ClassificationFields:
     fields = _parse_fields(value)
     reasons = assess_fields(fields)
+    if allow_incomplete and fields.is_recruiting_related:
+        allowed_missing_fields = {"role_missing", "internship_period_missing"}
+        if (
+            fields.company is not None
+            and fields.event_type is not None
+            and not set(reasons) - allowed_missing_fields
+        ):
+            return fields
     if reasons:
         raise ClassificationInputError("incomplete_correction")
     return fields

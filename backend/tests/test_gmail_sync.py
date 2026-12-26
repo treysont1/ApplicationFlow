@@ -178,6 +178,7 @@ def test_sync_paginates_filters_exact_utc_window_and_deduplicates(
     assert set(Email.__table__.columns.keys()) == {
         "id",
         "oauth_account_id",
+        "user_id",
         "gmail_message_id",
         "received_at",
         "created_at",

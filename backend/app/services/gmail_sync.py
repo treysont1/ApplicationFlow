@@ -464,6 +464,7 @@ class GmailSyncService:
                 if self._insert_email(
                     db,
                     oauth_account_id,
+                    account.user_id,
                     message_id,
                     received_at,
                 ):
@@ -486,11 +487,13 @@ class GmailSyncService:
         self,
         db: Session,
         oauth_account_id: uuid.UUID,
+        user_id: uuid.UUID,
         message_id: str,
         received_at: datetime,
     ) -> bool:
         values = {
             "oauth_account_id": oauth_account_id,
+            "user_id": user_id,
             "gmail_message_id": message_id,
             "received_at": received_at,
         }

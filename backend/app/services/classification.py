@@ -12,6 +12,7 @@ from app.domain.classification import (
 )
 from app.integrations.llm import LLMAdapterError, StructuredClassifier
 from app.models import Email, EmailClassification, OAuthAccount
+from app.services.applications import ApplicationService
 
 
 class ClassificationWorkflowError(RuntimeError):
@@ -100,6 +101,12 @@ class ClassificationService:
                 classification.review_status = "corrected"
                 classification.review_reasons = list(review_reasons)
             db.flush()
+            ApplicationService.record_classification(
+                db,
+                user_id,
+                email,
+                classification,
+            )
             result = _public_classification(classification, email)
 
         return result
@@ -126,9 +133,14 @@ class ClassificationService:
         user_id: uuid.UUID,
         classification_id: uuid.UUID,
         correction_value: object,
+        *,
+        confirm_incomplete: bool = False,
     ) -> dict[str, object]:
         try:
-            correction = parse_human_correction(correction_value)
+            correction = parse_human_correction(
+                correction_value,
+                allow_incomplete=confirm_incomplete,
+            )
         except ClassificationInputError as error:
             raise ClassificationWorkflowError(error.code) from error
 
@@ -161,6 +173,12 @@ class ClassificationService:
             classification.review_status = "corrected"
             classification.review_reasons = []
             db.flush()
+            ApplicationService.record_classification(
+                db,
+                user_id,
+                email,
+                classification,
+            )
             result = _public_classification(classification, email)
         return result
 
