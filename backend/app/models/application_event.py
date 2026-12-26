@@ -10,6 +10,7 @@ from sqlalchemy import (
     Index,
     Integer,
     String,
+    UniqueConstraint,
     func,
 )
 from sqlalchemy.orm import Mapped, mapped_column, relationship
@@ -27,6 +28,12 @@ if TYPE_CHECKING:
 class ApplicationEvent(Base):
     __tablename__ = "application_events"
     __table_args__ = (
+        UniqueConstraint(
+            "id",
+            "application_id",
+            "user_id",
+            name="uq_application_events_id_application_user",
+        ),
         ForeignKeyConstraint(
             ["application_id", "user_id"],
             ["applications.id", "applications.user_id"],
@@ -37,6 +44,16 @@ class ApplicationEvent(Base):
             ["email_id", "user_id"],
             ["emails.id", "emails.user_id"],
             name="fk_application_events_email_owner",
+            ondelete="RESTRICT",
+        ),
+        ForeignKeyConstraint(
+            ["supersedes_event_id", "application_id", "user_id"],
+            [
+                "application_events.id",
+                "application_events.application_id",
+                "application_events.user_id",
+            ],
+            name="fk_application_events_supersedes_owner",
             ondelete="RESTRICT",
         ),
         CheckConstraint(

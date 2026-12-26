@@ -154,6 +154,9 @@ The expected order for recorded nonterminal events is application received, unde
 
 Corrections and retractions append event rows that reference the row they supersede. Superseded rows remain in history but do not affect current status. Initial event time comes from the source email's Gmail received timestamp.
 
+A composite self-referencing foreign key requires a superseded event to belong
+to the same application and user as its replacement or retraction.
+
 When merging, source events are reassigned to the target application and the
 source application record is removed. A merge requires explicit user
 confirmation because it is not undoable. When splitting a shared email, the

@@ -160,6 +160,67 @@ def test_email_associations_cannot_cross_user_ownership(
         db_session.flush()
 
 
+def test_event_cannot_supersede_an_event_from_another_application(
+    db_session: Session,
+) -> None:
+    user = _create_user(db_session)
+    account = _create_account(db_session, user)
+    company = Company(
+        user_id=user.id,
+        name="Example Corp",
+        normalized_name="example corp",
+    )
+    db_session.add(company)
+    db_session.flush()
+    original_application = Application(
+        user_id=user.id,
+        company_id=company.id,
+        role=None,
+        role_normalized=None,
+        internship_period=None,
+        internship_period_normalized=None,
+    )
+    other_application = Application(
+        user_id=user.id,
+        company_id=company.id,
+        role=None,
+        role_normalized=None,
+        internship_period=None,
+        internship_period_normalized=None,
+    )
+    email = Email(
+        oauth_account_id=account.id,
+        user_id=user.id,
+        gmail_message_id="application-event-message",
+        received_at=datetime(2026, 6, 1, tzinfo=UTC),
+    )
+    db_session.add_all([original_application, other_application, email])
+    db_session.flush()
+    original_event = ApplicationEvent(
+        application_id=original_application.id,
+        user_id=user.id,
+        email_id=email.id,
+        event_type="application_received",
+        occurred_at=email.received_at,
+    )
+    db_session.add(original_event)
+    db_session.flush()
+    db_session.add(
+        ApplicationEvent(
+            application_id=other_application.id,
+            user_id=user.id,
+            email_id=email.id,
+            event_type=None,
+            occurred_at=None,
+            event_action="retract",
+            supersedes_event_id=original_event.id,
+        )
+    )
+
+    with pytest.raises(IntegrityError):
+        db_session.flush()
+
+
 def test_email_can_have_only_one_classification(db_session: Session) -> None:
     account = _create_account(db_session, _create_user(db_session))
     email = Email(

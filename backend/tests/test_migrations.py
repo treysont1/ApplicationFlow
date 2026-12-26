@@ -4,7 +4,10 @@ import uuid
 from alembic import command
 from alembic.config import Config
 import pytest
-from sqlalchemy import create_engine, inspect, text
+from sqlalchemy import inspect, text
+from sqlalchemy.exc import IntegrityError
+
+from app.database import create_database_engine
 
 
 def test_application_migrations_support_sqlite_upgrade_and_downgrade(
@@ -14,7 +17,7 @@ def test_application_migrations_support_sqlite_upgrade_and_downgrade(
     database_url = f"sqlite:///{tmp_path / 'migration.sqlite'}"
     monkeypatch.setenv("DATABASE_URL", database_url)
     config = Config(str(Path(__file__).parents[1] / "alembic.ini"))
-    engine = create_engine(database_url)
+    engine = create_database_engine(database_url)
     user_id = uuid.uuid4().hex
     account_id = uuid.uuid4().hex
     email_id = uuid.uuid4().hex
@@ -120,9 +123,152 @@ def test_application_migrations_support_sqlite_upgrade_and_downgrade(
             and foreign_key["referred_columns"] == ["id", "user_id"]
             for foreign_key in email_link_foreign_keys
         )
+        event_constraints = inspect(engine).get_unique_constraints(
+            "application_events"
+        )
+        assert any(
+            constraint["column_names"] == ["id", "application_id", "user_id"]
+            for constraint in event_constraints
+        )
+        event_foreign_keys = inspect(engine).get_foreign_keys(
+            "application_events"
+        )
+        assert any(
+            foreign_key["constrained_columns"]
+            == ["supersedes_event_id", "application_id", "user_id"]
+            and foreign_key["referred_columns"]
+            == ["id", "application_id", "user_id"]
+            for foreign_key in event_foreign_keys
+        )
+
+        company_id = uuid.uuid4().hex
+        original_application_id = uuid.uuid4().hex
+        other_application_id = uuid.uuid4().hex
+        original_event_id = uuid.uuid4().hex
+        with engine.begin() as connection:
+            connection.execute(
+                text(
+                    """
+                    INSERT INTO companies (id, user_id, name, normalized_name)
+                    VALUES (:id, :user_id, 'Example Corp', 'example corp')
+                    """
+                ),
+                {"id": company_id, "user_id": user_id},
+            )
+            for application_id in (
+                original_application_id,
+                other_application_id,
+            ):
+                connection.execute(
+                    text(
+                        """
+                        INSERT INTO applications (id, user_id, company_id)
+                        VALUES (:id, :user_id, :company_id)
+                        """
+                    ),
+                    {
+                        "id": application_id,
+                        "user_id": user_id,
+                        "company_id": company_id,
+                    },
+                )
+            connection.execute(
+                text(
+                    """
+                    INSERT INTO application_events (
+                        id, application_id, user_id, email_id, event_type,
+                        occurred_at
+                    )
+                    VALUES (
+                        :id, :application_id, :user_id, :email_id,
+                        'application_received', '2026-12-23 00:00:00'
+                    )
+                    """
+                ),
+                {
+                    "id": original_event_id,
+                    "application_id": original_application_id,
+                    "user_id": user_id,
+                    "email_id": email_id,
+                },
+            )
+        with pytest.raises(IntegrityError):
+            with engine.begin() as connection:
+                connection.execute(
+                    text(
+                        """
+                        INSERT INTO application_events (
+                            id, application_id, user_id, email_id, event_action,
+                            origin, supersedes_event_id
+                        )
+                        VALUES (
+                            :id, :application_id, :user_id, :email_id,
+                            'retract', 'manual', :supersedes_event_id
+                        )
+                        """
+                    ),
+                    {
+                        "id": uuid.uuid4().hex,
+                        "application_id": other_application_id,
+                        "user_id": user_id,
+                        "email_id": email_id,
+                        "supersedes_event_id": original_event_id,
+                    },
+                )
+        with engine.begin() as connection:
+            connection.execute(
+                text(
+                    """
+                    INSERT INTO application_events (
+                        id, application_id, user_id, email_id, event_action,
+                        origin, supersedes_event_id
+                    )
+                    VALUES (
+                        :id, :application_id, :user_id, :email_id,
+                        'retract', 'manual', :supersedes_event_id
+                    )
+                    """
+                ),
+                {
+                    "id": uuid.uuid4().hex,
+                    "application_id": original_application_id,
+                    "user_id": user_id,
+                    "email_id": email_id,
+                    "supersedes_event_id": original_event_id,
+                },
+            )
 
         with engine.begin() as connection:
+            second_user_id = uuid.uuid4().hex
             second_account_id = uuid.uuid4().hex
+            connection.execute(
+                text(
+                    """
+                    INSERT INTO users (id, google_subject, verified_email)
+                    VALUES (:id, 'second-migration-user', 'second@example.com')
+                    """
+                ),
+                {"id": second_user_id},
+            )
+            connection.execute(
+                text(
+                    """
+                    INSERT INTO oauth_accounts (
+                        id, user_id, gmail_email, granted_scopes,
+                        encrypted_access_token
+                    )
+                    VALUES (
+                        :id, :user_id, 'second-mailbox@example.com',
+                        '[]', :token
+                    )
+                    """
+                ),
+                {
+                    "id": second_account_id,
+                    "user_id": second_user_id,
+                    "token": b"encrypted-token",
+                },
+            )
             connection.execute(insert_run, {"account_id": second_account_id})
             new_run = connection.execute(
                 text(
