@@ -46,26 +46,20 @@
 
 ## Phase 4: Application grouping and event history
 
-- Group by company + role + internship period. Associate each email with one application by default; support multiple application links only when the email explicitly describes multiple applications.
-- Route ambiguous or missing identity information for human review.
+- Group complete identities by normalized company + role + internship period. Exact matches group automatically; incomplete confirmed applications remain separate per source email.
+- Show fuzzy matches at or above the `0.85` average normalized-identity similarity threshold as suggestions only.
+- Provide manual merge and split controls. Allow a message to link to multiple applications only when the user explicitly confirms that it describes multiple positions or internship periods.
 - Persist recruiting event history with numbered interview rounds.
 - Expect recorded nonterminal events in the order application received → under review → online assessment → interview rounds in ascending order. Flag conflicting timestamps for human correction; do not silently alter dates or reorder events.
-- Derive current application status from valid event history.
+- Initialize event timestamps from Gmail received time. Append replacement/retraction events that supersede earlier rows; retain superseded history.
+- Derive current status from active events, display the most advanced status when chronology conflicts, and flag the history. Conflicting terminal outcomes have no canonical status.
 - Treat rejection, offer, and withdrawal as terminal events that may occur at any point; represent a new position or internship period as a new application.
 - Ensure reprocessing respects human corrections and does not duplicate events.
+- Flag duplicate active events from the same source email after an application merge for review.
 
-**Exit condition:** applications show their event history and current status, including corrections, without duplicate records on reprocessing.
+**Exit condition:** users can inspect applications and histories, manually merge/split applications, correct/retract events, and see data-quality conflicts without duplicate records on reprocessing.
 
-## Phase 5: Application experience
-
-- Add application list and detail/history views.
-- Add manual correction and review actions.
-- Include loading, empty, and error states.
-- Confirm that human decisions remain authoritative after later synchronization.
-
-**Exit condition:** users can inspect and correct the application history produced by email processing.
-
-## Phase 6: Analytics and Sankey visualization
+## Phase 5: Analytics and Sankey visualization
 
 - Implement filters for application date range, company, and current status.
 - Calculate unique-application application-to-interview and interview-to-offer conversions.
@@ -76,7 +70,7 @@
 
 **Exit condition:** chart and displayed metrics agree with tested aggregation rules and selected filters.
 
-## Phase 7: MVP hardening
+## Phase 6: MVP hardening
 
 - Test retries, overlapping sync windows, provider failures, and revoked credentials.
 - Review privacy boundaries, secret handling, and access checks.
@@ -89,8 +83,6 @@ Do not add account deletion, background queues, Gmail push notifications, real-t
 ## Decisions to settle before affected phases
 
 1. Date cohort semantics and definitions for any additional outcome rates.
-2. Missing-role/period grouping and manual merge/split behavior.
-3. Event supersession behavior beyond human correction of conflicting timestamps.
 
 ## Testing strategy
 

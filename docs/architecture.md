@@ -66,7 +66,11 @@ Keep classification behind the provider-neutral adapter boundary. The selected M
 
 ### Application management
 
-An application represents one company, role, and internship period. A company may have multiple applications. When role or period cannot be reliably distinguished, route the result for review instead of silently merging or splitting applications. An email is associated with one application by default; permit multiple associations only when the email explicitly describes multiple applications.
+An application represents one company, role, and internship period. Companies and applications are scoped to the user. Complete identities are normalized and exact matches are grouped automatically. If role or period is missing, create a separate provisional application for each explicitly confirmed source email; do not group incomplete applications based on company alone. Company and role values are limited to 255 characters, and internship periods to 120, before persistence. The user can manually merge applications or split/link selected messages. A merge explicitly removes the source application identity after moving its email links and events, and requires confirmation because it cannot be undone. When a move split leaves the source with no linked emails or events, delete the empty source application. When an email is shared during a split, the new application starts with a snapshot of active events; the source retains the complete supersession history. Fuzzy matches use the average similarity of normalized company, role, and period values, with a threshold of `0.85`; they are suggestions only and never merge automatically.
+
+Persist the email owner alongside minimal message metadata and enforce composite database foreign keys for email-to-application and event-to-email ownership. This keeps cross-user associations invalid even if a service path omits an ownership check. For SQLite, enable foreign-key enforcement on every application database connection.
+
+An email is associated with one application by default. The user can explicitly link it to multiple applications when it describes multiple positions or internship periods. Reprocessing a confirmed classification must not add duplicate links or events.
 
 Model recruiting progress as an event history. The expected order for recorded nonterminal events is:
 
@@ -75,9 +79,11 @@ Model recruiting progress as an event history. The expected order for recorded n
 - Online assessment
 - Interview round, with a round number
 
-Interview rounds progress in ascending order. Rejection, offer, and withdrawal may occur at any point, including when intermediate events are absent, and are terminal events. No later recruiting event is valid for that application after a terminal event. A new position or internship period is a new application. “Ghosted” is deferred from the MVP and is not an event or status in the initial model.
+Interview rounds progress in ascending order. Rejection, offer, and withdrawal may occur at any point, including when intermediate events are absent, and are terminal events. No later recruiting event is valid for that application after a terminal event. A new position or internship period is a new application. “Ghosted” is deferred from the MVP and is not an event or status in the initial model. Events initially use the Gmail received timestamp.
 
-Current application status should be derived from its valid event history rather than maintained as an independent source of truth. If event timestamps conflict with the expected progression, flag the history for human correction; do not silently reorder events or change timestamps. Keep “incomplete” as a review/data-quality state, separate from recruiting lifecycle status.
+Current application status is derived from active events rather than maintained as an independent source of truth. Show the most advanced status while flagging event-order or post-terminal chronology conflicts; conflicting terminal outcomes have no canonical status. Do not silently reorder events or change timestamps. Event corrections and retractions append rows that supersede earlier rows, preserving the audit history. Merging applications that leaves multiple active events from one source email is flagged for review. Keep “incomplete” as a review/data-quality state, separate from recruiting lifecycle status.
+
+The application-list API publishes the canonical event type values, and the frontend validates this contract before rendering event edits. Keep the allowed values aligned with domain validation and database checks.
 
 ### Analytics
 
@@ -121,5 +127,3 @@ Before implementing the affected behavior, settle:
 
 1. Whether to enable automatic acceptance after a new untouched evaluation of the local classifier.
 2. Date cohort semantics and definitions for any additional offer/rejection rates.
-3. Handling of missing role/period and manual merge/split behavior.
-4. Event supersession behavior beyond human correction of conflicting timestamps.
