@@ -10,13 +10,24 @@ from sqlalchemy.dialects.postgresql import insert as postgresql_insert
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.orm import Session, sessionmaker
 
+from app.domain.message_prefilter import (
+    GMAIL_PREFILTER_PHRASES,
+    GMAIL_PREFILTER_TERMS,
+    message_may_be_recruiting,
+)
+from app.integrations.llm import StructuredClassifier
 from app.integrations.google.gmail import (
     GmailAPIError,
     GmailAdapter,
+    GmailMessageContent,
     GmailMessageMetadata,
 )
-from app.models import Email, OAuthAccount, SyncRun
+from app.models import Email, EmailClassification, OAuthAccount, SyncRun
 from app.security.tokens import TokenCipher
+from app.services.classification import (
+    ClassificationService,
+    ClassificationWorkflowError,
+)
 from app.services.google_tokens import TokenLifecycleError, TokenLifecycleService
 
 
@@ -54,6 +65,15 @@ def _gmail_search_query(start_at: datetime, end_at: datetime) -> str:
     return f"after:{after_seconds} before:{before_seconds}"
 
 
+def _gmail_candidate_search_query(start_at: datetime, end_at: datetime) -> str:
+    search_terms = [
+        *GMAIL_PREFILTER_TERMS,
+        *(f'"{phrase}"' for phrase in GMAIL_PREFILTER_PHRASES),
+    ]
+    date_query = _gmail_search_query(start_at, end_at)
+    return f"{date_query} {{{' '.join(search_terms)}}}"
+
+
 class GmailSyncService:
     def __init__(
         self,
@@ -61,12 +81,14 @@ class GmailSyncService:
         token_cipher: TokenCipher,
         google_config: Mapping[str, object],
         *,
+        classifier: StructuredClassifier | None = None,
         clock: Callable[[], datetime] | None = None,
         sleep: Callable[[float], None] = time.sleep,
     ) -> None:
         self._session_factory = session_factory
         self._token_cipher = token_cipher
         self._google_config = google_config
+        self._classifier = classifier
         self._clock = clock or (lambda: datetime.now(UTC))
         self._sleep = sleep
 
@@ -172,6 +194,20 @@ class GmailSyncService:
             seen_page_tokens.add(next_page_token)
             page_token = next_page_token
 
+        if self._classifier is not None:
+            failed_page = (
+                self._classify_candidate_messages(
+                    adapter,
+                    user_id,
+                    oauth_account_id,
+                    run_generation,
+                    start_at,
+                    end_at,
+                    error_categories,
+                )
+                or failed_page
+            )
+
         if failed_page or error_categories:
             status = "partial" if pages_processed else "failed"
         else:
@@ -182,6 +218,136 @@ class GmailSyncService:
             status,
             error_categories,
         )
+
+    def _classify_candidate_messages(
+        self,
+        adapter: GmailAdapter,
+        user_id: uuid.UUID,
+        oauth_account_id: uuid.UUID,
+        run_generation: int,
+        start_at: datetime,
+        end_at: datetime,
+        error_categories: list[str],
+    ) -> bool:
+        classifier = self._classifier
+        if classifier is None:
+            return False
+        classification_service = ClassificationService(
+            self._session_factory,
+            classifier,
+            require_human_review=True,
+        )
+        query = _gmail_candidate_search_query(start_at, end_at)
+        page_token: str | None = None
+        seen_page_tokens: set[str] = set()
+        seen_message_ids: set[str] = set()
+        failed_page = False
+
+        while True:
+            try:
+                page = self._with_retries(
+                    lambda: adapter.list_messages(query, page_token)
+                )
+            except GmailAPIError as error:
+                error_categories.append(error.code)
+                return True
+
+            for message_id in page.message_ids:
+                if message_id in seen_message_ids:
+                    continue
+                seen_message_ids.add(message_id)
+                email_id = self._unclassified_email_id(
+                    oauth_account_id,
+                    message_id,
+                )
+                if email_id is None:
+                    continue
+
+                try:
+                    content = self._with_retries(
+                        lambda message_id=message_id: adapter.get_message_content(
+                            message_id
+                        )
+                    )
+                except GmailAPIError as error:
+                    error_categories.append(error.code)
+                    continue
+                if not message_may_be_recruiting(content.classification_text):
+                    continue
+
+                try:
+                    classification_service.classify_email(
+                        user_id,
+                        email_id,
+                        content.classification_text,
+                        write_guard=lambda db: self._touch_run_progress(
+                            db,
+                            oauth_account_id,
+                            run_generation,
+                        ),
+                    )
+                except ClassificationWorkflowError as error:
+                    error_categories.append(error.code)
+                    if error.code in {
+                        "classification_provider_unavailable",
+                        "mlx_dependency_missing",
+                        "mlx_inference_failed",
+                        "mlx_model_load_failed",
+                        "sync_run_not_active",
+                    }:
+                        failed_page = True
+                        break
+
+            if failed_page:
+                return True
+            next_page_token = page.next_page_token
+            if next_page_token is None:
+                return False
+            if next_page_token in seen_page_tokens:
+                error_categories.append("gmail_pagination_repeated")
+                return True
+            seen_page_tokens.add(next_page_token)
+            page_token = next_page_token
+
+    def _touch_run_progress(
+        self,
+        db: Session,
+        oauth_account_id: uuid.UUID,
+        run_generation: int,
+    ) -> None:
+        run = db.scalar(
+            select(SyncRun)
+            .where(
+                SyncRun.oauth_account_id == oauth_account_id,
+                SyncRun.run_generation == run_generation,
+                SyncRun.status == "running",
+            )
+            .with_for_update()
+        )
+        if run is None:
+            raise ClassificationWorkflowError("sync_run_not_active")
+        run.last_progress_at = self._utc_now()
+
+    def _unclassified_email_id(
+        self,
+        oauth_account_id: uuid.UUID,
+        message_id: str,
+    ) -> uuid.UUID | None:
+        with self._session_factory() as db:
+            row = db.execute(
+                select(Email.id, EmailClassification.id)
+                .outerjoin(
+                    EmailClassification,
+                    EmailClassification.email_id == Email.id,
+                )
+                .where(
+                    Email.oauth_account_id == oauth_account_id,
+                    Email.gmail_message_id == message_id,
+                )
+            ).one_or_none()
+            if row is None or row[1] is not None:
+                return None
+            return row[0]
 
     def _with_retries(self, operation: Callable[[], _T]) -> _T:
         for attempt in range(_MAX_RETRY_ATTEMPTS):
@@ -298,6 +464,7 @@ class GmailSyncService:
                 if self._insert_email(
                     db,
                     oauth_account_id,
+                    account.user_id,
                     message_id,
                     received_at,
                 ):
@@ -320,11 +487,13 @@ class GmailSyncService:
         self,
         db: Session,
         oauth_account_id: uuid.UUID,
+        user_id: uuid.UUID,
         message_id: str,
         received_at: datetime,
     ) -> bool:
         values = {
             "oauth_account_id": oauth_account_id,
+            "user_id": user_id,
             "gmail_message_id": message_id,
             "received_at": received_at,
         }

@@ -49,39 +49,41 @@ No queue, distributed service, webhook subscription, or real-time synchronizatio
 1. Connect one Gmail identity using Google OAuth with read-only access.
 2. Fetch messages using a six-month default lookback.
 3. Allow the user to choose a lookback up to 24 months; require confirmation for a period longer than the default.
-4. Store only the Gmail message ID and received timestamp needed for deduplication and processing. Do not retain email body content.
-5. Retrieve message content transiently when needed for classification.
-6. Report synchronization failures explicitly and allow a safe retry. Persist synchronization progress after each page; a later manual request may recover a run only after more than 60 minutes without progress. A run generation fences writes from any superseded worker.
+4. Store the Gmail message ID and received timestamp for every message in the requested window.
+5. Run a separate high-recall Gmail keyword query over the same date window. Retrieve full content only for unclassified matches, parse text transiently, and skip attachment content. Fetch content again only on demand when a user opens a review preview.
+6. Classify candidates locally during manual sync. Do not persist message bodies; all model results currently require human review.
+7. Report synchronization failures explicitly and allow a safe retry. Persist synchronization progress after each metadata page and classification write; a later manual request may recover a run only after more than 60 minutes without progress. A run generation fences writes from any superseded worker.
 
 Repeated or overlapping synchronization must not create duplicate email records, classifications, application links, or events.
 
 ### Classification and review
 
-The classifier extracts recruiting relevance, company, role, internship period where available, and a recruiting event. Validate all structured output before using it. Send a result to human review if it is below the fixed confidence threshold or required fields are missing. The threshold value and exact required-field policy are implementation decisions still to be specified.
+The initial local classifier uses MLX-LM with `mlx-community/Qwen3-8B-4bit` at a pinned revision. It extracts recruiting relevance, company, role, internship period, and recruiting event associations. An email normally maps to one application; allow multiple application associations only when the email explicitly describes multiple positions or internship periods. Ambiguous associations route to human review. Validate all structured output before using it. The fixed overall confidence threshold remains `0.80`, and company, role, internship period, and event are required for a complete recruiting result; an interview event also requires a positive round number. Missing or ambiguous values and below-threshold confidence route to human review. In addition, every model result currently requires human review, including complete high-confidence and non-recruiting results. Automatic acceptance is disabled pending a new untouched evaluation and a later product decision.
 
-Preserve the AI result and any human correction separately. The human correction is authoritative for display and subsequent processing; automated reprocessing must not silently overwrite it.
+Preserve the latest validated AI result and any human correction separately on one classification record per email. The review queue can fetch a plain-text message preview on demand from Gmail using the stored message ID; return it without caching and never persist or log the body. Keep review actions unavailable until the preview loads, unless the user explicitly chooses to proceed without it. The human can confirm the extraction, edit recruiting fields, or mark the message as non-recruiting. The human correction is authoritative for display and subsequent processing; automated reprocessing must not overwrite it. Correction revision history is not part of the MVP.
 
-The LLM provider is not selected. Keep an adapter boundary and do not assume that email text may be sent to a particular third party. The provider, payload minimization, consent, and provider-retention requirements must be decided before enabling a real provider.
+Keep classification behind the provider-neutral adapter boundary. The selected MLX runtime processes message text on the local Apple Silicon machine; model weights are downloaded separately from Hugging Face, but Gmail content is not sent to that service. Do not send email text to a hosted provider unless the provider, permitted payload, consent, and retention/training policy have been reviewed and explicitly approved.
 
 ### Application management
 
-An application represents one company, role, and internship period. A company may have multiple applications. When role or period cannot be reliably distinguished, route the result for review instead of silently merging or splitting applications.
+An application represents one company, role, and internship period. Companies and applications are scoped to the user. Complete identities are normalized and exact matches are grouped automatically. If role or period is missing, create a separate provisional application for each explicitly confirmed source email; do not group incomplete applications based on company alone. Company and role values are limited to 255 characters, and internship periods to 120, before persistence. The user can manually merge applications or split/link selected messages. A merge explicitly removes the source application identity after moving its email links and events, and requires confirmation because it cannot be undone. When a move split leaves the source with no linked emails or events, delete the empty source application. When an email is shared during a split, the new application starts with a snapshot of active events; the source retains the complete supersession history. Fuzzy matches use the average similarity of normalized company, role, and period values, with a threshold of `0.85`; they are suggestions only and never merge automatically.
 
-Model recruiting progress as an event history. The fixed lifecycle includes:
+Persist the email owner alongside minimal message metadata and enforce composite database foreign keys for email-to-application and event-to-email ownership. This keeps cross-user associations invalid even if a service path omits an ownership check. For SQLite, enable foreign-key enforcement on every application database connection.
+
+An email is associated with one application by default. The user can explicitly link it to multiple applications when it describes multiple positions or internship periods. Reprocessing a confirmed classification must not add duplicate links or events.
+
+Model recruiting progress as an event history. The expected order for recorded nonterminal events is:
 
 - Application received
 - Under review
 - Online assessment
 - Interview round, with a round number
-- Rejected
-- Offer
-- Withdrawn
 
-Rejection and withdrawal are terminal events. A new position or internship period is a new application. “Ghosted” is deferred from the MVP and is not an event or status in the initial model.
+Interview rounds progress in ascending order. Rejection, offer, and withdrawal may occur at any point, including when intermediate events are absent, and are terminal events. No later recruiting event is valid for that application after a terminal event. A new position or internship period is a new application. “Ghosted” is deferred from the MVP and is not an event or status in the initial model. Events initially use the Gmail received timestamp.
 
-Current application status should be derived from its valid event history rather than maintained as an independent source of truth. The exact ordering and correction rules for conflicting or out-of-order event timestamps still need to be specified.
+Current application status is derived from active events rather than maintained as an independent source of truth. Show the most advanced status while flagging event-order or post-terminal chronology conflicts; conflicting terminal outcomes have no canonical status. Do not silently reorder events or change timestamps. Event corrections and retractions append rows that supersede earlier rows, preserving the audit history. Merging applications that leaves multiple active events from one source email is flagged for review. Keep “incomplete” as a review/data-quality state, separate from recruiting lifecycle status.
 
-“Incomplete” is supported, but whether it is a recruiting lifecycle status or a separate data-quality/review state remains unresolved. Prefer modeling it separately from recruiting outcomes if it means that evidence or required application details are missing.
+The application-list API publishes the canonical event type values, and the frontend validates this contract before rendering event edits. Keep the allowed values aligned with domain validation and database checks.
 
 ### Analytics
 
@@ -123,9 +125,5 @@ The frontend should organize screens and state by feature (authentication, appli
 
 Before implementing the affected behavior, settle:
 
-1. LLM provider, allowable email fields, consent, and retention/training settings.
-2. Whether “incomplete” is a recruiting status or a data-quality/review state.
-3. Date cohort semantics and definitions for any additional offer/rejection rates.
-4. Handling of missing role/period and manual merge/split behavior.
-5. Event correction, supersession, and out-of-order timestamp rules.
-6. The confidence threshold and required fields that trigger human review.
+1. Whether to enable automatic acceptance after a new untouched evaluation of the local classifier.
+2. Date cohort semantics and definitions for any additional offer/rejection rates.

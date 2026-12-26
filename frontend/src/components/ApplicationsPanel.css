@@ -1,0 +1,246 @@
+.applications-card {
+  margin-top: 1rem;
+  padding: clamp(1.25rem, 4vw, 2rem);
+  border: 1px solid #dce5df;
+  border-radius: 0.75rem;
+  background: #fff;
+  box-shadow: 0 0.75rem 2rem rgb(26 55 39 / 6%);
+}
+
+.applications-header {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 1.25rem;
+  margin-bottom: 1.25rem;
+}
+
+.applications-header h2 {
+  margin-bottom: 0.5rem;
+  font-size: 1.35rem;
+}
+
+.applications-description,
+.applications-muted {
+  color: #64736a;
+  line-height: 1.5;
+}
+
+.applications-description {
+  margin-bottom: 0;
+}
+
+.applications-layout {
+  display: grid;
+  grid-template-columns: minmax(13rem, 0.75fr) minmax(0, 1.75fr);
+  gap: 1rem;
+}
+
+.application-list {
+  display: grid;
+  align-content: start;
+  gap: 0.5rem;
+}
+
+.application-list-item {
+  display: grid;
+  gap: 0.25rem;
+  padding: 0.85rem;
+  border: 1px solid #e1e9e4;
+  border-radius: 0.5rem;
+  background: #fff;
+  color: #17211d;
+  cursor: pointer;
+  text-align: left;
+}
+
+.application-list-item[aria-pressed='true'] {
+  border-color: #4c8062;
+  background: #f2f7f3;
+  box-shadow: inset 3px 0 #286344;
+}
+
+.application-list-item span {
+  color: #64736a;
+  font-size: 0.85rem;
+}
+
+.application-detail {
+  display: grid;
+  align-content: start;
+  gap: 1rem;
+  min-width: 0;
+}
+
+.application-summary,
+.application-tools {
+  min-width: 0;
+  padding: 1rem;
+  border: 1px solid #e1e9e4;
+  border-radius: 0.6rem;
+  background: #fbfcfb;
+}
+
+.application-merge-confirmation {
+  margin-bottom: 1rem;
+  padding: 1rem;
+  border: 2px solid #815d13;
+  border-radius: 0.6rem;
+  background: #fff9e8;
+}
+
+.application-merge-confirmation h3 {
+  margin-bottom: 0.5rem;
+  font-size: 1rem;
+}
+
+.application-merge-confirmation p {
+  margin-bottom: 1rem;
+  line-height: 1.5;
+}
+
+.application-summary h3,
+.application-tools h3 {
+  margin-bottom: 0.75rem;
+  font-size: 1rem;
+}
+
+.application-summary p,
+.application-tools p {
+  margin-bottom: 0.5rem;
+}
+
+.application-field {
+  display: grid;
+  gap: 0.35rem;
+  color: #46564d;
+  font-size: 0.9rem;
+  font-weight: 650;
+}
+
+.application-field input,
+.application-field select {
+  width: 100%;
+  min-height: 2.5rem;
+  padding: 0.5rem 0.6rem;
+  border: 1px solid #bdcbc1;
+  border-radius: 0.4rem;
+  background: #fff;
+  color: #17211d;
+  font: inherit;
+  font-weight: 400;
+}
+
+.applications-error {
+  color: #a42d2d;
+  line-height: 1.5;
+}
+
+.applications-notice {
+  color: #17643d;
+  line-height: 1.5;
+}
+
+.applications-warning {
+  color: #815d13;
+  line-height: 1.5;
+}
+
+.possible-match {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+  padding: 0.75rem 0;
+  border-top: 1px solid #e1e9e4;
+}
+
+.application-message-list {
+  display: grid;
+  gap: 0.5rem;
+  margin-bottom: 1rem;
+}
+
+.application-message {
+  display: grid;
+  grid-template-columns: minmax(8rem, 1fr) auto minmax(12rem, 1fr);
+  align-items: center;
+  gap: 0.75rem;
+  padding: 0.6rem;
+  border: 1px solid #e1e9e4;
+  border-radius: 0.4rem;
+  background: #fff;
+}
+
+.application-message-origin {
+  color: #64736a;
+  font-size: 0.8rem;
+}
+
+.application-split-fields,
+.event-correction-fields {
+  display: grid;
+  gap: 0.75rem;
+  margin-bottom: 1rem;
+}
+
+.application-event-list {
+  display: grid;
+  gap: 0.75rem;
+  padding-left: 1.5rem;
+}
+
+.application-event {
+  padding: 0.75rem;
+  border: 1px solid #e1e9e4;
+  border-radius: 0.45rem;
+  background: #fff;
+}
+
+.application-event p {
+  margin-bottom: 0.3rem;
+  font-weight: 700;
+}
+
+.application-event time {
+  display: block;
+  margin-bottom: 0.75rem;
+  color: #64736a;
+  font-size: 0.85rem;
+}
+
+.application-event--superseded {
+  opacity: 0.72;
+}
+
+.application-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.6rem;
+}
+
+@media (max-width: 760px) {
+  .applications-layout {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .application-list {
+    grid-template-columns: repeat(auto-fit, minmax(13rem, 1fr));
+  }
+}
+
+@media (max-width: 560px) {
+  .applications-header,
+  .possible-match {
+    align-items: flex-start;
+    flex-direction: column;
+  }
+
+  .application-message {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .application-actions .button {
+    width: 100%;
+  }
+}
