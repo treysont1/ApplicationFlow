@@ -1,14 +1,17 @@
 from collections.abc import Iterator
+from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
+from threading import Barrier, Event
 import uuid
 
 import pytest
 from cryptography.fernet import Fernet
 from google.oauth2.credentials import Credentials
-from sqlalchemy import create_engine, select
+from sqlalchemy import create_engine, event, select
 from sqlalchemy.orm import Session, sessionmaker
 
-from app.database import Base, create_session_factory
+from app.database import Base, create_database_engine, create_session_factory
 from app.domain.message_prefilter import GMAIL_PREFILTER_TERMS
 from app.integrations.google.gmail import (
     GmailAPIError,
@@ -27,6 +30,46 @@ def sync_context() -> Iterator[
     tuple[sessionmaker[Session], TokenCipher, uuid.UUID]
 ]:
     engine = create_engine("sqlite+pysqlite:///:memory:")
+    Base.metadata.create_all(engine)
+    session_factory = create_session_factory(engine)
+    token_cipher = TokenCipher(Fernet.generate_key().decode("ascii"))
+
+    with session_factory.begin() as db:
+        user = User(
+            google_subject="google-subject",
+            verified_email="person@example.com",
+        )
+        db.add(user)
+        db.flush()
+        account = OAuthAccount(
+            user_id=user.id,
+            gmail_email="mailbox@example.com",
+            granted_scopes=[
+                "openid",
+                "email",
+                "https://www.googleapis.com/auth/gmail.readonly",
+            ],
+            encrypted_access_token=token_cipher.encrypt("access-token"),
+            encrypted_refresh_token=token_cipher.encrypt("refresh-token"),
+            access_token_expires_at=datetime(2099, 1, 1, tzinfo=UTC),
+            connection_status="connected",
+        )
+        db.add(account)
+        db.flush()
+        user_id = user.id
+
+    yield session_factory, token_cipher, user_id
+    engine.dispose()
+
+
+@pytest.fixture
+def file_sync_context(
+    tmp_path: Path,
+) -> Iterator[
+    tuple[sessionmaker[Session], TokenCipher, uuid.UUID]
+]:
+    database_path = tmp_path / "sync.sqlite"
+    engine = create_database_engine(f"sqlite+pysqlite:///{database_path}")
     Base.metadata.create_all(engine)
     session_factory = create_session_factory(engine)
     token_cipher = TokenCipher(Fernet.generate_key().decode("ascii"))
@@ -290,6 +333,148 @@ def test_sync_recovers_only_runs_stale_for_more_than_sixty_minutes(
 
     assert result["status"] == "completed"
     assert result["last_progress_at"] == now.isoformat()
+
+
+def test_sqlite_rejects_overlapping_sync_while_active(
+    file_sync_context: tuple[
+        sessionmaker[Session],
+        TokenCipher,
+        uuid.UUID,
+    ],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    session_factory, token_cipher, user_id = file_sync_context
+    adapter_type = _install_fake_google(
+        monkeypatch,
+        pages={None: GmailMessagePage((), None)},
+        metadata={},
+        calls=[],
+    )
+    request_started = Event()
+    release_request = Event()
+
+    class BlockingGmailAdapter(adapter_type):
+        def list_messages(
+            self,
+            query: str,
+            page_token: str | None = None,
+        ) -> GmailMessagePage:
+            request_started.set()
+            if not release_request.wait(timeout=10):
+                raise TimeoutError("Timed out waiting to release fake Gmail.")
+            return super().list_messages(query, page_token)
+
+    monkeypatch.setattr(
+        "app.services.gmail_sync.GmailAdapter",
+        BlockingGmailAdapter,
+    )
+    service = GmailSyncService(
+        session_factory,
+        token_cipher,
+        {},
+        clock=lambda: datetime(2026, 12, 22, 12, 0, tzinfo=UTC),
+        sleep=lambda _: None,
+    )
+
+    with ThreadPoolExecutor(max_workers=1) as executor:
+        first_run = executor.submit(service.run_sync, user_id)
+        try:
+            assert request_started.wait(timeout=10)
+            with pytest.raises(
+                GmailSyncError,
+                match="sync_already_running",
+            ):
+                service.run_sync(user_id)
+        finally:
+            release_request.set()
+        result = first_run.result(timeout=10)
+
+    assert result["status"] == "completed"
+
+
+@pytest.mark.parametrize(
+    ("has_stale_run", "expected_generation"),
+    [(False, 1), (True, 2)],
+)
+def test_sqlite_allows_only_one_concurrent_run_claim(
+    file_sync_context: tuple[
+        sessionmaker[Session],
+        TokenCipher,
+        uuid.UUID,
+    ],
+    has_stale_run: bool,
+    expected_generation: int,
+) -> None:
+    session_factory, token_cipher, user_id = file_sync_context
+    now = datetime(2026, 12, 22, 12, 0, tzinfo=UTC)
+    stale_at = now - timedelta(minutes=61)
+    with session_factory.begin() as db:
+        account = db.scalar(select(OAuthAccount))
+        assert account is not None
+        account_id = account.id
+        if has_stale_run:
+            db.add(
+                SyncRun(
+                    oauth_account_id=account.id,
+                    requested_start_at=now - timedelta(days=180),
+                    requested_end_at=now,
+                    status="running",
+                    started_at=stale_at,
+                    last_progress_at=stale_at,
+                    run_generation=1,
+                    error_categories=[],
+                )
+            )
+    service = GmailSyncService(
+        session_factory,
+        token_cipher,
+        {},
+        clock=lambda: now,
+        sleep=lambda _: None,
+    )
+    stale_run_reads = Barrier(2)
+
+    def synchronize_stale_run_reads(
+        connection: object,
+        cursor: object,
+        statement: str,
+        parameters: object,
+        context: object,
+        executemany: bool,
+    ) -> None:
+        if (
+            statement.lstrip().lower().startswith("select")
+            and "from sync_runs" in statement.lower()
+        ):
+            stale_run_reads.wait(timeout=10)
+
+    event.listen(
+        session_factory.kw["bind"],
+        "after_cursor_execute",
+        synchronize_stale_run_reads,
+    )
+
+    def attempt_recovery() -> tuple[str, object]:
+        try:
+            result = service._start_run(
+                user_id,
+                now - timedelta(days=180),
+                now,
+            )
+            return "started", result
+        except GmailSyncError as error:
+            return "rejected", error.code
+
+    with ThreadPoolExecutor(max_workers=2) as executor:
+        results = list(executor.map(lambda _: attempt_recovery(), range(2)))
+
+    assert sorted(result[0] for result in results) == ["rejected", "started"]
+    assert next(
+        result[1] for result in results if result[0] == "rejected"
+    ) == "sync_already_running"
+    assert next(
+        result[1] for result in results if result[0] == "started"
+    ) == (account_id, expected_generation)
 
 
 def test_recovered_run_fences_writes_from_the_previous_worker(

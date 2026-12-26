@@ -5,7 +5,7 @@ import time
 from typing import TypeVar
 import uuid
 
-from sqlalchemy import select
+from sqlalchemy import select, update
 from sqlalchemy.dialects.postgresql import insert as postgresql_insert
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.orm import Session, sessionmaker
@@ -315,18 +315,31 @@ class GmailSyncService:
         oauth_account_id: uuid.UUID,
         run_generation: int,
     ) -> None:
-        run = db.scalar(
-            select(SyncRun)
+        if not self._advance_run_progress(
+            db,
+            oauth_account_id,
+            run_generation,
+            self._utc_now(),
+        ):
+            raise ClassificationWorkflowError("sync_run_not_active")
+
+    @staticmethod
+    def _advance_run_progress(
+        db: Session,
+        oauth_account_id: uuid.UUID,
+        run_generation: int,
+        progress_at: datetime,
+    ) -> bool:
+        result = db.execute(
+            update(SyncRun)
             .where(
                 SyncRun.oauth_account_id == oauth_account_id,
                 SyncRun.run_generation == run_generation,
                 SyncRun.status == "running",
             )
-            .with_for_update()
+            .values(last_progress_at=progress_at)
         )
-        if run is None:
-            raise ClassificationWorkflowError("sync_run_not_active")
-        run.last_progress_at = self._utc_now()
+        return result.rowcount == 1
 
     def _unclassified_email_id(
         self,
@@ -398,33 +411,61 @@ class GmailSyncService:
                     raise GmailSyncError("sync_already_running")
 
             if run is None:
-                run = SyncRun(
-                    oauth_account_id=account.id,
+                values = {
+                    "oauth_account_id": account.id,
+                    "requested_start_at": start_at,
+                    "requested_end_at": end_at,
+                    "status": "running",
+                    "started_at": end_at,
+                    "last_progress_at": end_at,
+                    "run_generation": 1,
+                    "error_categories": [],
+                }
+                dialect = db.get_bind().dialect.name
+                if dialect == "postgresql":
+                    statement = postgresql_insert(SyncRun).values(**values)
+                elif dialect == "sqlite":
+                    statement = sqlite_insert(SyncRun).values(**values)
+                else:
+                    raise GmailSyncError("unsupported_database_dialect")
+                result = db.execute(
+                    statement.on_conflict_do_nothing(
+                        index_elements=[SyncRun.oauth_account_id]
+                    )
+                )
+                if result.rowcount != 1:
+                    raise GmailSyncError("sync_already_running")
+                return account.id, 1
+
+            next_generation = run.run_generation + 1
+            result = db.execute(
+                update(SyncRun)
+                .where(
+                    SyncRun.oauth_account_id == account.id,
+                    SyncRun.run_generation == run.run_generation,
+                    SyncRun.status == run.status,
+                    SyncRun.last_progress_at == run.last_progress_at,
+                )
+                .values(
                     requested_start_at=start_at,
                     requested_end_at=end_at,
                     status="running",
                     started_at=end_at,
                     last_progress_at=end_at,
-                    run_generation=1,
+                    run_generation=next_generation,
+                    finished_at=None,
+                    pages_processed=0,
+                    messages_found=0,
+                    messages_inserted=0,
+                    messages_duplicate=0,
+                    messages_skipped=0,
+                    messages_failed=0,
                     error_categories=[],
                 )
-                db.add(run)
-            else:
-                run.run_generation += 1
-                run.requested_start_at = start_at
-                run.requested_end_at = end_at
-                run.status = "running"
-                run.started_at = end_at
-                run.last_progress_at = end_at
-                run.finished_at = None
-                run.pages_processed = 0
-                run.messages_found = 0
-                run.messages_inserted = 0
-                run.messages_duplicate = 0
-                run.messages_skipped = 0
-                run.messages_failed = 0
-                run.error_categories = []
-            return account.id, run.run_generation
+            )
+            if result.rowcount != 1:
+                raise GmailSyncError("sync_already_running")
+            return account.id, next_generation
 
     def _commit_page(
         self,
@@ -446,6 +487,13 @@ class GmailSyncService:
             )
             if account is None:
                 raise GmailSyncError("google_account_not_found")
+            if not self._advance_run_progress(
+                db,
+                oauth_account_id,
+                run_generation,
+                progress_at,
+            ):
+                raise GmailSyncError("sync_run_not_active")
             run = db.scalar(
                 select(SyncRun)
                 .where(
@@ -453,7 +501,6 @@ class GmailSyncService:
                     SyncRun.run_generation == run_generation,
                     SyncRun.status == "running",
                 )
-                .with_for_update()
             )
             if run is None:
                 raise GmailSyncError("sync_run_not_active")
@@ -473,7 +520,6 @@ class GmailSyncService:
                     duplicates += 1
 
             run.pages_processed += 1
-            run.last_progress_at = progress_at
             run.messages_found += messages_found
             run.messages_inserted += inserted
             run.messages_duplicate += duplicates
@@ -536,11 +582,27 @@ class GmailSyncService:
             )
             if run is None:
                 raise GmailSyncError("sync_run_not_active")
-            run.status = status
-            run.finished_at = finished_at
-            run.error_categories = list(
+            updated_error_categories = list(
                 dict.fromkeys([*run.error_categories, *error_categories])
             )
+            result = db.execute(
+                update(SyncRun)
+                .where(
+                    SyncRun.oauth_account_id == oauth_account_id,
+                    SyncRun.run_generation == run_generation,
+                    SyncRun.status == "running",
+                )
+                .values(
+                    status=status,
+                    finished_at=finished_at,
+                    error_categories=updated_error_categories,
+                )
+            )
+            if result.rowcount != 1:
+                raise GmailSyncError("sync_run_not_active")
+            run.status = status
+            run.finished_at = finished_at
+            run.error_categories = updated_error_categories
             if status == "completed":
                 account.last_successful_sync_at = finished_at
             return run.to_public_dict()
