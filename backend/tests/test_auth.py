@@ -91,6 +91,8 @@ def test_start_route_redirects_with_state_nonce_and_pkce(
         hashlib.sha256(transaction["code_verifier"].encode("ascii")).digest()
     ).decode("ascii").rstrip("=")
     assert response.status_code == 302
+    assert response.headers["Cache-Control"] == "no-store"
+    assert response.headers["Referrer-Policy"] == "no-referrer"
     assert location.hostname == "accounts.google.com"
     assert query["state"] == [transaction["state"]]
     assert query["nonce"] == [transaction["nonce"]]

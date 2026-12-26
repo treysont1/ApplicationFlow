@@ -27,7 +27,15 @@ def _session_factory() -> sessionmaker[Session] | None:
 
 
 def _error_response(code: str, message: str, status_code: int) -> tuple[Response, int]:
-    return jsonify({"error": code, "message": message}), status_code
+    response = jsonify({"error": code, "message": message})
+    response.headers["Cache-Control"] = "no-store"
+    return response, status_code
+
+
+def _no_store_json(payload: dict[str, object]) -> Response:
+    response = jsonify(payload)
+    response.headers["Cache-Control"] = "no-store"
+    return response
 
 
 def _sync_error_response(error: GmailSyncError) -> tuple[Response, int]:
@@ -131,7 +139,7 @@ def start_sync() -> tuple[Response, int] | Response:
             "Gmail synchronization could not access the database.",
             503,
         )
-    return jsonify({"sync_run": sync_run})
+    return _no_store_json({"sync_run": sync_run})
 
 
 @sync_blueprint.get("/sync/status")
@@ -166,7 +174,7 @@ def sync_status() -> tuple[Response, int] | Response:
             "Gmail synchronization status could not be loaded.",
             503,
         )
-    return jsonify(
+    return _no_store_json(
         {
             "connection_status": connection_status,
             "sync_run": result,

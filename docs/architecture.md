@@ -102,6 +102,9 @@ The Sankey starts with an “Applications” root and follows each application's
 - Request Gmail read-only permissions only. Never send, delete, or modify a user's email.
 - Do not persist email body content. Keep any fetched content transient and minimize what is sent to classification.
 - Store OAuth credentials securely; do not log tokens, secrets, or email body content.
+- Flask session cookies are `HttpOnly` and `SameSite=Lax`; set
+  `SESSION_COOKIE_SECURE=true` for HTTPS deployments. The local HTTP
+  development default is false.
 - Validate OAuth state and scope, and handle token expiration or revocation explicitly.
 - Keep secrets out of source control and provide configuration through the project's runtime environment.
 - Authorize every user-owned resource, even though the MVP is personal-only.

@@ -144,7 +144,10 @@ def google_start() -> Response | tuple[Response, int]:
         "created_at": int(time.time()),
         "user_id": expected_user_id,
     }
-    return redirect(authorization_url)
+    response = redirect(authorization_url)
+    response.headers["Cache-Control"] = "no-store"
+    response.headers["Referrer-Policy"] = "no-referrer"
+    return response
 
 
 @auth_blueprint.get("/google/callback")

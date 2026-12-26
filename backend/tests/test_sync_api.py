@@ -55,6 +55,7 @@ def test_sync_endpoint_requires_a_signed_in_user(
 
     assert response.status_code == 401
     assert response.json["error"] == "authentication_required"
+    assert response.headers["Cache-Control"] == "no-store"
 
 
 def test_sync_endpoint_passes_extended_lookback_confirmation(
@@ -101,6 +102,7 @@ def test_sync_endpoint_passes_extended_lookback_confirmation(
     )
 
     assert response.status_code == 200
+    assert response.headers["Cache-Control"] == "no-store"
     assert response.json == {"sync_run": {"status": "completed"}}
     assert calls == [(user_id, 24, True)]
 
@@ -193,6 +195,7 @@ def test_sync_status_returns_only_the_latest_summary_for_the_session_user(
     response = client.get("/api/sync/status")
 
     assert response.status_code == 200
+    assert response.headers["Cache-Control"] == "no-store"
     assert response.json["connection_status"] == "connected"
     assert response.json["sync_run"]["status"] == "completed"
     assert response.json["sync_run"]["messages_inserted"] == 4
@@ -232,6 +235,7 @@ def test_sync_status_reports_reauthorization_even_without_a_sync_run(
     response = client.get("/api/sync/status")
 
     assert response.status_code == 200
+    assert response.headers["Cache-Control"] == "no-store"
     assert response.json == {
         "connection_status": "reauthorization_required",
         "sync_run": None,
