@@ -9,6 +9,7 @@ import {
 } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import App from './App'
+import { EVENT_TYPES } from './components/applicationTypes'
 
 function jsonResponse(body: unknown, status = 200): Response {
   return new Response(JSON.stringify(body), {
@@ -31,6 +32,11 @@ function mockFetch(
         return Promise.resolve(new Response(null, { status: 401 }))
       }
       if (String(input) === '/api/classifications/review') {
+        return Promise.resolve(
+          jsonResponse({ error: 'authentication_required' }, 401),
+        )
+      }
+      if (String(input) === '/api/applications') {
         return Promise.resolve(
           jsonResponse({ error: 'authentication_required' }, 401),
         )
@@ -140,6 +146,8 @@ describe('sync and review integration', () => {
   it('refreshes pending classifications after Gmail synchronization completes', async () => {
     let syncCompleted = false
     let reviewQueueRequests = 0
+    let classificationReviewed = false
+    let applicationRequests = 0
     const syncedClassification = {
       id: 'classification-after-sync',
       email_id: 'email-after-sync',
@@ -181,6 +189,28 @@ describe('sync and review integration', () => {
       messages_failed: 0,
       error_categories: [],
     }
+    const application = {
+      id: 'application-after-review',
+      company: 'Synced Corp',
+      role: 'Software Engineering Intern',
+      internship_period: 'Summer 2027',
+      is_incomplete: false,
+      current_status: 'application_received',
+      data_quality_issues: [],
+      possible_matches: [],
+      events: [
+        {
+          id: 'event-after-review',
+          event_type: 'application_received',
+          interview_round: null,
+          occurred_at: '2026-12-01T00:00:00Z',
+          event_action: 'record',
+          origin: 'classification',
+          supersedes_event_id: null,
+          is_superseded: false,
+        },
+      ],
+    }
     const fetchMock = vi.fn(
       async (input: RequestInfo | URL, init?: RequestInit) => {
         const path = String(input)
@@ -196,12 +226,45 @@ describe('sync and review integration', () => {
         if (path === '/api/classifications/review') {
           reviewQueueRequests += 1
           return jsonResponse({
-            classifications: syncCompleted ? [syncedClassification] : [],
+            classifications:
+              syncCompleted && !classificationReviewed
+                ? [syncedClassification]
+                : [],
+          })
+        }
+        if (path === '/api/applications') {
+          applicationRequests += 1
+          return jsonResponse({
+            applications: classificationReviewed ? [application] : [],
+            event_types: [...EVENT_TYPES],
+          })
+        }
+        if (path === `/api/applications/${application.id}`) {
+          return jsonResponse({
+            application: {
+              ...application,
+              emails: [
+                {
+                  id: 'email-after-sync',
+                  received_at: '2026-12-01T00:00:00Z',
+                  link_origin: 'classification',
+                },
+              ],
+            },
           })
         }
         if (path === '/api/sync' && init?.method === 'POST') {
           syncCompleted = true
           return jsonResponse({ sync_run: syncRun })
+        }
+        if (
+          path.endsWith('/correction') &&
+          init?.method === 'PUT'
+        ) {
+          classificationReviewed = true
+          return jsonResponse({
+            classification: { review_status: 'corrected' },
+          })
         }
         if (path.endsWith('/preview')) {
           return jsonResponse({
@@ -227,5 +290,24 @@ describe('sync and review integration', () => {
 
     expect(await screen.findByText('Synced Corp')).toBeTruthy()
     expect(reviewQueueRequests).toBe(2)
+    await waitFor(() => {
+      expect(
+        (screen.getByLabelText('Recruiting event') as HTMLSelectElement).value,
+      ).toBe('application_received')
+    })
+    fireEvent.click(
+      screen.getByRole('button', { name: 'Confirm / save correction' }),
+    )
+    await waitFor(() => {
+      expect(
+        fetchMock.mock.calls.some(
+          ([input, init]) =>
+            String(input).endsWith('/correction') &&
+            init?.method === 'PUT',
+        ),
+      ).toBe(true)
+    })
+    expect(await screen.findAllByText('Application Received')).not.toHaveLength(0)
+    expect(applicationRequests).toBe(3)
   })
 })

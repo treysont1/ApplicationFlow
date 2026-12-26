@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react'
+import ApplicationsPanel from './components/ApplicationsPanel'
 import GmailSyncPanel from './components/GmailSyncPanel'
 import ReviewQueue from './components/ReviewQueue'
 import './App.css'
@@ -22,7 +23,7 @@ function isHealthResponse(value: unknown): value is HealthResponse {
 
 function App() {
   const [health, setHealth] = useState<HealthState>({ kind: 'loading' })
-  const [reviewRefreshKey, setReviewRefreshKey] = useState(0)
+  const [dataRefreshKey, setDataRefreshKey] = useState(0)
 
   useEffect(() => {
     const controller = new AbortController()
@@ -87,10 +88,16 @@ function App() {
 
       <GmailSyncPanel
         onSyncCompleted={() =>
-          setReviewRefreshKey((current) => current + 1)
+          setDataRefreshKey((current) => current + 1)
         }
       />
-      <ReviewQueue refreshKey={reviewRefreshKey} />
+      <ReviewQueue
+        onReviewSaved={() =>
+          setDataRefreshKey((current) => current + 1)
+        }
+        refreshKey={dataRefreshKey}
+      />
+      <ApplicationsPanel refreshKey={dataRefreshKey} />
     </main>
   )
 }

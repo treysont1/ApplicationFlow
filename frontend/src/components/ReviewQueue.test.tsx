@@ -184,6 +184,64 @@ describe('classification review flow', () => {
     ).toBeTruthy()
   })
 
+  it('allows an explicit provisional application when role or period is missing', async () => {
+    const incompleteResult = {
+      ...reviewItem().current_result,
+      role: null,
+    }
+    const fetchMock = vi.fn(
+      async (input: RequestInfo | URL, init?: RequestInit) => {
+        const path = String(input)
+        if (path === '/api/classifications/review') {
+          return jsonResponse({
+            classifications: [
+              reviewItem({
+                ai_result: incompleteResult,
+                current_result: incompleteResult,
+                review_reasons: ['role_missing'],
+              }),
+            ],
+          })
+        }
+        if (path.endsWith('/preview')) {
+          return previewResponse()
+        }
+        if (path.endsWith('/correction') && init?.method === 'PUT') {
+          return jsonResponse({
+            classification: { review_status: 'corrected' },
+          })
+        }
+        throw new Error(`Unexpected request: ${path}`)
+      },
+    )
+    vi.stubGlobal('fetch', fetchMock)
+
+    render(<ReviewQueue />)
+    await screen.findByText('Your application is under review.')
+    fireEvent.click(
+      screen.getByRole('button', { name: 'Confirm incomplete application' }),
+    )
+
+    await waitFor(() => {
+      const correctionCall = fetchMock.mock.calls.find(
+        ([input, init]) =>
+          String(input).endsWith('/correction') && init?.method === 'PUT',
+      )
+      expect(correctionCall).toBeDefined()
+      expect(JSON.parse(String(correctionCall?.[1]?.body))).toEqual({
+        correction: {
+          is_recruiting_related: true,
+          company: 'Example Corp',
+          role: null,
+          internship_period: 'Summer 2027',
+          event_type: 'application_received',
+          interview_round: null,
+        },
+        confirm_incomplete: true,
+      })
+    })
+  })
+
   it('clears an interview round when confirming a non-interview event', async () => {
     const invalidResult = {
       ...reviewItem().current_result,

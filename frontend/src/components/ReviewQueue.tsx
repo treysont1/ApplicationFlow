@@ -275,6 +275,29 @@ function correctionError(fields: ClassificationFields): string | null {
   return null
 }
 
+function incompleteCorrectionError(
+  fields: ClassificationFields,
+): string | null {
+  if (!fields.is_recruiting_related) {
+    return 'Mark the message as recruiting-related to create an incomplete application.'
+  }
+  if (!fields.company?.trim()) {
+    return 'Enter a company to create an incomplete application.'
+  }
+  if (fields.event_type === null) {
+    return 'Choose a recruiting event.'
+  }
+  if (
+    fields.event_type === 'interview' &&
+    (fields.interview_round === null ||
+      !Number.isInteger(fields.interview_round) ||
+      fields.interview_round < 1)
+  ) {
+    return 'Enter a positive interview round.'
+  }
+  return null
+}
+
 async function readJson(response: Response): Promise<unknown> {
   try {
     return await response.json()
@@ -285,9 +308,13 @@ async function readJson(response: Response): Promise<unknown> {
 
 type ReviewQueueProps = {
   refreshKey?: number
+  onReviewSaved?: () => void
 }
 
-export default function ReviewQueue({ refreshKey = 0 }: ReviewQueueProps) {
+export default function ReviewQueue({
+  refreshKey = 0,
+  onReviewSaved,
+}: ReviewQueueProps) {
   const [queueState, setQueueState] = useState<QueueState>({
     kind: 'loading',
   })
@@ -449,8 +476,11 @@ export default function ReviewQueue({ refreshKey = 0 }: ReviewQueueProps) {
     activePreviewState.kind === 'error' &&
     proceedWithoutEvidenceId === selectedItem?.id
 
-  async function saveCorrection(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault()
+  async function saveCorrection(
+    event: FormEvent<HTMLFormElement> | undefined,
+    confirmIncomplete = false,
+  ) {
+    event?.preventDefault()
     if (selectedItem === null) {
       return
     }
@@ -459,7 +489,9 @@ export default function ReviewQueue({ refreshKey = 0 }: ReviewQueueProps) {
     }
     const classificationId = selectedItem.id
 
-    const validationError = correctionError(draft)
+    const validationError = confirmIncomplete
+      ? incompleteCorrectionError(draft)
+      : correctionError(draft)
     if (validationError !== null) {
       setFormError(validationError)
       return
@@ -489,7 +521,10 @@ export default function ReviewQueue({ refreshKey = 0 }: ReviewQueueProps) {
           method: 'PUT',
           headers: { 'Content-Type': 'application/json' },
           cache: 'no-store',
-          body: JSON.stringify({ correction }),
+          body: JSON.stringify({
+            correction,
+            ...(confirmIncomplete ? { confirm_incomplete: true } : {}),
+          }),
         },
       )
       const body: unknown = await readJson(response)
@@ -526,6 +561,7 @@ export default function ReviewQueue({ refreshKey = 0 }: ReviewQueueProps) {
       )
       setSelectedId(null)
       setFeedback('Review saved. Your correction is now authoritative.')
+      onReviewSaved?.()
     } catch (error) {
       setFormError(
         error instanceof Error
@@ -736,7 +772,10 @@ export default function ReviewQueue({ refreshKey = 0 }: ReviewQueueProps) {
                     {Math.round(selectedItem.ai_result.confidence * 100)}%
                   </p>
                 )}
-                <form className="classification-form" onSubmit={saveCorrection}>
+                <form
+                  className="classification-form"
+                  onSubmit={(event) => void saveCorrection(event)}
+                >
                   <label className="review-checkbox">
                     <input
                       checked={draft.is_recruiting_related}
@@ -831,6 +870,26 @@ export default function ReviewQueue({ refreshKey = 0 }: ReviewQueueProps) {
                     </p>
                   )}
                   <div className="review-actions">
+                    {draft.is_recruiting_related &&
+                      Boolean(draft.company?.trim()) &&
+                      (!draft.role?.trim() ||
+                        !draft.internship_period?.trim()) && (
+                        <button
+                          className="button button--secondary"
+                          disabled={
+                            saving ||
+                            (!previewLoaded && !proceedingWithoutEvidence)
+                          }
+                          onClick={() =>
+                            void saveCorrection(undefined, true)
+                          }
+                          type="button"
+                        >
+                          {proceedingWithoutEvidence
+                            ? 'Save incomplete without preview'
+                            : 'Confirm incomplete application'}
+                        </button>
+                      )}
                     <button
                       className="button button--primary"
                       disabled={
