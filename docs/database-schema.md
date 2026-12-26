@@ -234,13 +234,12 @@ emails many --- many applications (normally one application per email; multiple 
 
 ## Analytics semantics
 
-Conversion calculations use unique application counts, not email or event counts. Incomplete applications are excluded. The agreed metrics are:
+The cohort date is the timestamp of an active `application_received` event. If there is no active event of that type, use the earliest active recorded event timestamp. Active events are record actions not superseded by a later record or retraction. If an application has no active recorded events, exclude it from date-filtered results. Date ranges are inclusive in the user's local timezone, with boundaries converted to UTC for timestamp comparisons. Company and current-status filters combine with the date filter.
 
-- Application-to-interview: applications with at least one interview divided by eligible applications.
-- Interview-to-offer: applications with an offer divided by applications with at least one interview.
+Use unique applications as the counting unit. Incomplete applications are excluded from conversion and outcome-rate denominators, but remain eligible for Sankey flows. The agreed metrics are:
 
-The definition of the date cohort (for example, application creation versus first application-received event) remains open. Any separate offer/rejection rates need explicit denominators before implementation.
+- Application-to-interview: complete cohort applications with at least one active interview event divided by all complete cohort applications.
+- Interview-to-offer: complete cohort applications whose current status is offer divided by complete cohort applications with an active interview event.
+- Application-to-offer and application-to-rejection: complete cohort applications whose current status is offer or rejected, respectively, divided by all complete cohort applications.
 
-## Remaining analytics decision
-
-The date cohort used by analytics (for example, application creation versus the first `application_received` event) remains open. Any separate offer/rejection rates need explicit denominators before implementation.
+The Sankey follows observed active-event progression. Missing stages are not inferred; connect consecutive observed stages directly. Numbered interviews are distinct stages. Terminal outcomes branch from the last observed stage, while ongoing applications end at their latest active stage. Route conflicting event chronology or terminal histories to a “Needs review” bucket. “Ghosted”, “Accepted”, “Declined”, and “No Answer” are not MVP event types and are not inferred.

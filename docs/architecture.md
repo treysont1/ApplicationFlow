@@ -87,15 +87,15 @@ The application-list API publishes the canonical event type values, and the fron
 
 ### Analytics
 
-The dashboard supports filters for application date range, company, and current status. It provides application-to-interview and interview-to-offer conversion metrics and a Sankey diagram.
+The dashboard supports inclusive application-date ranges in the user's local timezone, company, and current-status filters. Convert local date boundaries to UTC for querying event timestamps. An application's cohort date is the time of its active `application_received` event; if none exists, use the earliest active recorded event. If no active recorded event exists, omit that application from date-filtered results.
 
-Use unique applications for conversion counts. The agreed cohort interpretation is:
+Use unique applications for all counts. Conversion and outcome rates exclude incomplete applications, while the Sankey includes them. The agreed metrics are:
 
-- Application-to-interview: eligible applications with at least one interview divided by eligible applications.
-- Interview-to-offer: applications with an offer divided by applications with at least one interview.
-- Incomplete applications are excluded from conversion calculations.
+- Application-to-interview: complete cohort applications with at least one active interview event divided by all complete cohort applications.
+- Interview-to-offer: complete cohort applications whose current status is offer divided by complete cohort applications with an active interview event.
+- Application-to-offer and application-to-rejection: complete cohort applications whose current status is offer or rejected, respectively, divided by all complete cohort applications.
 
-The event that defines the date cohort, and whether separate offer/rejection outcome rates will be shown, still require a product decision. Do not imply that date filters or unconfirmed outcome-rate definitions are settled.
+The Sankey follows each application's observed active-event progression using the recruiting statuses defined above. Do not infer skipped stages: connect consecutive observed stages directly. Numbered interview rounds remain distinct stages. Terminal events branch from the last observed stage; an ongoing application ends at its latest active stage. Route conflicting chronology or terminal histories to a “Needs review” bucket rather than inventing an order. Do not add “Ghosted”, “Accepted”, “Declined”, or “No Answer” as statuses; these are not represented in the MVP event model.
 
 ## Privacy and security boundaries
 
@@ -126,4 +126,3 @@ The frontend should organize screens and state by feature (authentication, appli
 Before implementing the affected behavior, settle:
 
 1. Whether to enable automatic acceptance after a new untouched evaluation of the local classifier.
-2. Date cohort semantics and definitions for any additional offer/rejection rates.
