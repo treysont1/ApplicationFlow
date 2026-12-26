@@ -2,7 +2,7 @@
 
 ## Scope
 
-This is a proposed initial relational model for the approved MVP, not a migration or a commitment to every optional field. It uses PostgreSQL through SQLAlchemy. Names and constraints may be adjusted to match the implementation conventions, while preserving the stated privacy, history, and idempotency requirements.
+This describes the Phase 4 SQLAlchemy relational model and its integrity rules. Production uses PostgreSQL; SQLite is also used for focused tests and migration compatibility. The schema preserves the stated privacy, history, ownership, and idempotency requirements.
 
 Do not store email body content. Retain Gmail message ID and received timestamp for deduplication and processing provenance.
 
@@ -30,6 +30,7 @@ Suggested attributes:
 
 - `id`
 - `user_id` → `users.id` (unique)
+- unique `(id, user_id)` key for composite ownership references
 - `gmail_email`
 - `granted_scopes`
 - encrypted access and refresh token bytes
@@ -54,6 +55,7 @@ Suggested attributes:
 
 - `id`
 - `oauth_account_id` → `oauth_accounts.id`
+- `user_id` → `oauth_accounts.user_id` (denormalized owner key)
 - `gmail_message_id`
 - `received_at`
 - `created_at`
@@ -61,6 +63,10 @@ Suggested attributes:
 Constraints:
 
 - Unique `(oauth_account_id, gmail_message_id)` for idempotent synchronization.
+- Backfill `user_id` from the owning OAuth account; enforce the pair with a
+  composite foreign key to `(oauth_accounts.id, oauth_accounts.user_id)`.
+- Expose unique `(id, user_id)` for application-link and event ownership
+  references. SQLite connections must enable foreign-key enforcement.
 - Do not add body, attachment, or full raw-message columns.
 
 The Gmail message ID and received timestamp are retained as agreed. Other message metadata should not be persisted unless a concrete product need is approved.
@@ -85,16 +91,17 @@ Do not persist failed message IDs, Gmail page tokens, raw errors, provider paylo
 
 ### `companies`
 
-Represents a normalized company identity.
+Represents a normalized, user-scoped company identity.
 
 Suggested attributes:
 
 - `id`
-- `name`
-- optional normalized lookup value
-- `created_at`, `updated_at`
+- `user_id` → `users.id`
+- `name` (maximum 255 characters)
+- `normalized_name`
+- `created_at`
 
-Relationship: one company can be associated with many applications.
+Unique `(user_id, normalized_name)`. A company can be associated with many applications owned by the same user.
 
 ### `applications`
 
@@ -105,14 +112,13 @@ Suggested attributes:
 - `id`
 - `user_id` → `users.id`
 - `company_id` → `companies.id`
-- role/title
-- internship period, if known
-- review/data-quality state, including whether the application is incomplete
+- `role` and `role_normalized` (maximum 255 characters)
+- `internship_period` and `internship_period_normalized` (maximum 120 characters)
 - `created_at`, `updated_at`
 
-The application identity is company + role + internship period. Add a uniqueness rule only when normalization and missing-value behavior are defined; an overly strict constraint could prevent legitimate repeat internships or ambiguous cases. Cases that cannot be reliably grouped should go to human review.
+The application identity is company + role + internship period. Complete normalized identities have a per-user uniqueness constraint. Role and period may be null for an explicitly confirmed incomplete application. Each such confirmation starts as a separate application; company-only matches do not automatically group. Fuzzy identity comparisons produce suggestions only. A user can manually merge applications or split selected email links.
 
-“Incomplete” is a review/data-quality state, not a recruiting lifecycle status. Keep it separate from the status derived from application events.
+`is_incomplete` is derived from a missing role or period; it is not a persisted recruiting status. Current recruiting status is derived from application events.
 
 ### `application_events`
 
@@ -122,14 +128,15 @@ Suggested attributes:
 
 - `id`
 - `application_id` → `applications.id`
-- optional `email_id` → `emails.id`
+- `user_id` for ownership enforcement
 - event type
 - interview round number, nullable and applicable only to interview events
 - event occurrence timestamp
-- origin (`automatic` or `manual`)
-- confidence for automatically extracted events
-- optional reference to the event or classification being superseded
-- `created_at`, `updated_at`
+- action (`record` or `retract`)
+- origin (`classification` or `manual`)
+- optional source `email_id` and `classification_id`
+- optional `supersedes_event_id`
+- `created_at`
 
 Initial event types:
 
@@ -143,7 +150,16 @@ Initial event types:
 
 “Ghosted” is deferred and is not an event type. Rejection, offer, and withdrawal are terminal events and may occur at any point in the progression, including when intermediate events are absent. No later recruiting event is valid for that application; a later internship period or position is represented by a new application. Current status is derived from valid event history, not stored as a second authoritative value.
 
-The expected order for recorded nonterminal events is application received, under review, online assessment, then interview rounds in ascending order. If timestamps conflict with this progression, flag the history for human correction rather than silently changing dates or reordering events. The exact database constraint for interview round and event supersession rules remain to be defined alongside service behavior.
+The expected order for recorded nonterminal events is application received, under review, online assessment, then interview rounds in ascending order. If timestamps conflict with this progression, flag the history for human correction rather than silently changing dates or reordering events. Current status is derived from the most advanced active event; conflicting terminal outcomes have no canonical status. Database checks enforce the event type/action shape and require a positive round for interviews.
+
+Corrections and retractions append event rows that reference the row they supersede. Superseded rows remain in history but do not affect current status. Initial event time comes from the source email's Gmail received timestamp.
+
+When merging, source events are reassigned to the target application and the
+source application record is removed. A merge requires explicit user
+confirmation because it is not undoable. When splitting a shared email, the
+new application receives copies of its active event snapshot; the source keeps
+the full correction/retraction chain. The copied records start a new history
+chain for the new application.
 
 ### `email_classifications`
 
@@ -159,7 +175,7 @@ Suggested attributes:
 - sanitized review reason codes
 - `created_at`, `updated_at`
 
-The fixed confidence cutoff is `0.80`. A recruiting-related result is auto-accepted only when company, role, internship period, and event are present and valid. An interview event also requires a positive round number; non-interview events must not have one. Results below the confidence cutoff, missing required fields, or otherwise inconsistent are routed to review. Non-recruiting results do not require application fields. Human corrections do not include a confidence score.
+The fixed confidence cutoff is `0.80`. It contributes to review reasons, along with missing or inconsistent fields. Interview events require a positive round number; non-interview events must not have one. All model results currently require human review, regardless of confidence or recruiting relevance. Human corrections do not include a confidence score.
 
 Keep the latest AI result and human correction in separate fields. The correction is authoritative for display and subsequent processing and must survive reprocessing. The MVP does not keep correction revision history. Store only normalized validated output and safe reason codes; never store email bodies or raw provider responses.
 
@@ -167,15 +183,31 @@ Database constraints require an AI result for `accepted` records and a human cor
 
 ### `application_email_links`
 
-An email normally links to one application. Use this link table to support the explicit exception where an email describes multiple applications, and to retain link provenance if needed.
+An email normally links to one application. This link table supports explicitly multi-application messages and manual split/merge operations.
 
 Suggested attributes:
 
 - `application_id` → `applications.id`
 - `email_id` → `emails.id`
-- link origin and confidence, if needed
+- `user_id` for application ownership enforcement
+- `link_origin` (`classification` or `manual`)
 
-Unique `(application_id, email_id)`.
+Unique `(application_id, email_id)`. Composite foreign keys require the link's
+`user_id` to match both its application and email, preventing cross-owner
+associations at the database layer. Multiple applications can link to one email
+only through an explicit workflow. A move split deletes its source application
+when no email links or events remain.
+
+### Application-event ownership
+
+`application_events` carries the same `user_id` ownership key. Composite
+foreign keys require it to match both the owning application and any source
+email, so an event cannot associate a user's application with another user's
+email.
+
+The application list API publishes the canonical event-type list used by the
+backend. The frontend validates that contract before allowing event history
+management, so event values must stay aligned across the database, API, and UI.
 
 ## Relationship summary
 
@@ -209,8 +241,6 @@ Conversion calculations use unique application counts, not email or event counts
 
 The definition of the date cohort (for example, application creation versus first application-received event) remains open. Any separate offer/rejection rates need explicit denominators before implementation.
 
-## Unresolved schema choices
+## Remaining analytics decision
 
-- How to identify duplicates when company, role, or internship period is incomplete.
-- What metadata is necessary beyond Gmail message ID and received timestamp.
-- Event uniqueness, interview-round constraints, and supersession behavior.
+The date cohort used by analytics (for example, application creation versus the first `application_received` event) remains open. Any separate offer/rejection rates need explicit denominators before implementation.

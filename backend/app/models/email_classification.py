@@ -17,6 +17,7 @@ from sqlalchemy.types import Uuid
 from app.database import Base
 
 if TYPE_CHECKING:
+    from app.models.application_event import ApplicationEvent
     from app.models.email import Email
 
 
@@ -73,3 +74,6 @@ class EmailClassification(Base):
     )
 
     email: Mapped["Email"] = relationship(back_populates="classification")
+    application_events: Mapped[list["ApplicationEvent"]] = relationship(
+        back_populates="classification",
+    )

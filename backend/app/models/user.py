@@ -9,6 +9,7 @@ from sqlalchemy.types import Uuid
 from app.database import Base
 
 if TYPE_CHECKING:
+    from app.models.company import Company
     from app.models.oauth_account import OAuthAccount
 
 
@@ -31,3 +32,4 @@ class User(Base):
     oauth_account: Mapped["OAuthAccount | None"] = relationship(
         back_populates="user", uselist=False
     )
+    companies: Mapped[list["Company"]] = relationship(back_populates="user")

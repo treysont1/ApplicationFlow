@@ -7,6 +7,7 @@ from sqlalchemy import (
     DateTime,
     ForeignKey,
     JSON,
+    Index,
     LargeBinary,
     String,
     UniqueConstraint,
@@ -31,6 +32,12 @@ class OAuthAccount(Base):
             name="ck_oauth_accounts_connection_status",
         ),
         UniqueConstraint("user_id", name="uq_oauth_accounts_user_id"),
+        Index(
+            "uq_oauth_accounts_id_user_id",
+            "id",
+            "user_id",
+            unique=True,
+        ),
     )
 
     id: Mapped[uuid.UUID] = mapped_column(Uuid(as_uuid=True), primary_key=True, default=uuid.uuid4)
@@ -56,7 +63,10 @@ class OAuthAccount(Base):
     )
 
     user: Mapped["User"] = relationship(back_populates="oauth_account")
-    emails: Mapped[list["Email"]] = relationship(back_populates="oauth_account")
+    emails: Mapped[list["Email"]] = relationship(
+        back_populates="oauth_account",
+        foreign_keys="Email.oauth_account_id",
+    )
     sync_run: Mapped["SyncRun | None"] = relationship(back_populates="oauth_account", uselist=False)
 
     def to_public_dict(self) -> dict[str, Any]:
