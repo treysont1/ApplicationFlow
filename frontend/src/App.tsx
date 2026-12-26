@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react'
+import GmailSyncPanel from './components/GmailSyncPanel'
 import './App.css'
 
 type HealthResponse = {
@@ -10,13 +11,12 @@ type HealthState =
   | { kind: 'healthy' }
   | { kind: 'error'; message: string }
 
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null
+}
+
 function isHealthResponse(value: unknown): value is HealthResponse {
-  return (
-    typeof value === 'object' &&
-    value !== null &&
-    'status' in value &&
-    value.status === 'ok'
-  )
+  return isRecord(value) && value.status === 'ok'
 }
 
 function App() {
@@ -82,6 +82,8 @@ function App() {
           {health.kind === 'error' && health.message}
         </p>
       </section>
+
+      <GmailSyncPanel />
     </main>
   )
 }

@@ -55,6 +55,20 @@ The initial MVP should:
 
 ## Local development
 
+### Google Cloud OAuth setup
+
+Phase 2 uses a backend web-server OAuth flow. Before connecting a mailbox:
+
+1. Create or select a Google Cloud project and enable the Gmail API.
+2. In Google Auth Platform, set up the app branding/contact information, choose the **External** audience, keep the app in **Testing**, and add your Google account as a test user.
+3. Configure the requested scopes as `openid`, `email`, and `https://www.googleapis.com/auth/gmail.readonly`. Do not add Gmail write scopes.
+4. Create an OAuth client with type **Web application** and register this exact local redirect URI: `http://localhost:5000/api/auth/google/callback`.
+5. Copy [.env.example](./.env.example) to `.env` in the repository root and fill in the OAuth client ID and secret locally. Do not commit `.env` or put these values in `VITE_*` variables.
+
+`FRONTEND_URL` is the frontend origin used after the backend OAuth callback. Its local default is `http://localhost:5173`; the callback redirects there with `google_oauth=connected` or a sanitized error reason.
+
+The Gmail read-only scope is classified by Google as restricted. External production use may require OAuth verification and a security assessment depending on the data handling. The local Testing setup is for development only; revisit Google's current policies before sharing or publishing the application.
+
 ### Prerequisites
 
 - Python 3.11 or newer
@@ -69,6 +83,9 @@ cd backend
 python3 -m venv .venv
 source .venv/bin/activate
 python -m pip install -r requirements.txt
+set -a
+source ../.env
+set +a
 python -m flask --app app run --debug
 ```
 
@@ -90,12 +107,20 @@ Open the local URL printed by Vite. Its `/api` development proxy forwards reques
 
 The Phase 1 backend includes SQLAlchemy and Alembic configuration but no domain models or database migrations. Set `DATABASE_URL` in the environment when using database or migration commands. Use a PostgreSQL SQLAlchemy URL with the `postgresql+psycopg` driver. Keep local credentials out of source control. Starting Flask and checking `/api/health` do not require a database. Run Alembic commands from `backend/` after a local PostgreSQL database and the first schema migration are available.
 
+Generate `FLASK_SECRET_KEY` and `GOOGLE_TOKEN_ENCRYPTION_KEY` locally, keep them distinct, and store them only in the ignored `.env` file. For example, use Python's `secrets.token_urlsafe(32)` for the Flask key and `cryptography.fernet.Fernet.generate_key()` for the token encryption key. Do not paste generated values into source files, commits, or chat.
+
 ### Checks
 
 Run backend tests from `backend/` with the virtual environment active:
 
 ```bash
 python -m pytest
+```
+
+Run frontend component tests from `frontend/`:
+
+```bash
+npm test
 ```
 
 Run the frontend type-check and production build from `frontend/`:

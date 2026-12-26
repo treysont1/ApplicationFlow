@@ -15,7 +15,8 @@ Represents the personal account.
 Suggested attributes:
 
 - `id`
-- `email`
+- `google_subject` (unique, stable OIDC subject)
+- `verified_email`
 - `created_at`
 - `updated_at`
 
@@ -28,19 +29,22 @@ Represents the user's Google authorization.
 Suggested attributes:
 
 - `id`
-- `user_id` → `users.id`
-- `provider`
-- `provider_account_id`
-- encrypted credential material and expiry metadata, as required by the chosen OAuth flow
-- granted scopes
+- `user_id` → `users.id` (unique)
+- `gmail_email`
+- `granted_scopes`
+- encrypted access and refresh token bytes
+- access-token expiry
+- connection status (`connected` or `reauthorization_required`)
+- `last_successful_sync_at`
 - `created_at`, `updated_at`
 
 Constraints:
 
 - Enforce one active Google identity per user for the MVP.
-- Never store credentials in plaintext or logs.
+- Use the dedicated environment-supplied Fernet key to encrypt token values before persistence.
+- Never store credentials in plaintext or logs; public account representations omit token columns.
 
-Exact credential representation and key management remain implementation/security decisions.
+Production key storage and rotation remain open security decisions.
 
 ### `emails`
 
@@ -60,6 +64,24 @@ Constraints:
 - Do not add body, attachment, or full raw-message columns.
 
 The Gmail message ID and received timestamp are retained as agreed. Other message metadata should not be persisted unless a concrete product need is approved.
+
+### `sync_runs`
+
+Stores only the latest synchronization summary for each OAuth account; a new run overwrites its previous summary.
+
+Suggested attributes:
+
+- `oauth_account_id` → `oauth_accounts.id` (primary key)
+- requested UTC start and end timestamps
+- status (`running`, `completed`, `partial`, or `failed`)
+- start, latest page-progress, and finish timestamps
+- internal run generation used to reject writes from a superseded worker
+- aggregate page, found, inserted, duplicate, skipped, and failed counts
+- sanitized error categories only
+
+The progress timestamp supports recovery from a process interruption: a later manual sync may replace a `running` summary only when its latest progress is more than 60 minutes old. Existing summaries are backfilled from their start timestamp when this field is added.
+
+Do not persist failed message IDs, Gmail page tokens, raw errors, provider payloads, or email content.
 
 ### `companies`
 
@@ -155,6 +177,7 @@ If the domain guarantees exactly one application per email, a nullable applicati
 users 1 --- 1 oauth_accounts
 users 1 --- many applications
 oauth_accounts 1 --- many emails
+oauth_accounts 1 --- 0..1 latest sync_run
 companies 1 --- many applications
 applications 1 --- many application_events
 emails 1 --- many classification/review records (as history requires)

@@ -1,0 +1,377 @@
+import calendar
+from collections.abc import Callable, Mapping, Sequence
+from datetime import UTC, datetime, timedelta
+import time
+from typing import TypeVar
+import uuid
+
+from sqlalchemy import select
+from sqlalchemy.dialects.postgresql import insert as postgresql_insert
+from sqlalchemy.dialects.sqlite import insert as sqlite_insert
+from sqlalchemy.orm import Session, sessionmaker
+
+from app.integrations.google.gmail import (
+    GmailAPIError,
+    GmailAdapter,
+    GmailMessageMetadata,
+)
+from app.models import Email, OAuthAccount, SyncRun
+from app.security.tokens import TokenCipher
+from app.services.google_tokens import TokenLifecycleError, TokenLifecycleService
+
+
+DEFAULT_LOOKBACK_MONTHS = 6
+MAX_LOOKBACK_MONTHS = 24
+_MAX_RETRY_ATTEMPTS = 3
+_SYNC_STALE_AFTER = timedelta(minutes=60)
+_T = TypeVar("_T")
+
+
+class GmailSyncError(RuntimeError):
+    def __init__(self, code: str) -> None:
+        super().__init__(code)
+        self.code = code
+
+
+def _subtract_months(value: datetime, months: int) -> datetime:
+    month_index = value.month - 1 - months
+    year = value.year + month_index // 12
+    month = month_index % 12 + 1
+    day = min(value.day, calendar.monthrange(year, month)[1])
+    return value.replace(year=year, month=month, day=day)
+
+
+def _internal_date_to_datetime(metadata: GmailMessageMetadata) -> datetime:
+    seconds, milliseconds = divmod(metadata.internal_date_ms, 1000)
+    return datetime.fromtimestamp(seconds, UTC) + timedelta(
+        milliseconds=milliseconds
+    )
+
+
+def _gmail_search_query(start_at: datetime, end_at: datetime) -> str:
+    after_seconds = int(start_at.timestamp()) - 1
+    before_seconds = int(end_at.timestamp()) + 1
+    return f"after:{after_seconds} before:{before_seconds}"
+
+
+class GmailSyncService:
+    def __init__(
+        self,
+        session_factory: sessionmaker[Session],
+        token_cipher: TokenCipher,
+        google_config: Mapping[str, object],
+        *,
+        clock: Callable[[], datetime] | None = None,
+        sleep: Callable[[float], None] = time.sleep,
+    ) -> None:
+        self._session_factory = session_factory
+        self._token_cipher = token_cipher
+        self._google_config = google_config
+        self._clock = clock or (lambda: datetime.now(UTC))
+        self._sleep = sleep
+
+    def run_sync(
+        self,
+        user_id: uuid.UUID,
+        lookback_months: int = DEFAULT_LOOKBACK_MONTHS,
+        confirm_extended_lookback: bool = False,
+    ) -> dict[str, object]:
+        if (
+            isinstance(lookback_months, bool)
+            or not isinstance(lookback_months, int)
+            or not 1 <= lookback_months <= MAX_LOOKBACK_MONTHS
+        ):
+            raise GmailSyncError("invalid_lookback_months")
+        if not isinstance(confirm_extended_lookback, bool):
+            raise GmailSyncError("invalid_lookback_confirmation")
+        if (
+            lookback_months > DEFAULT_LOOKBACK_MONTHS
+            and not confirm_extended_lookback
+        ):
+            raise GmailSyncError("extended_lookback_confirmation_required")
+
+        end_at = self._utc_now()
+        start_at = _subtract_months(end_at, lookback_months)
+        oauth_account_id, run_generation = self._start_run(
+            user_id,
+            start_at,
+            end_at,
+        )
+
+        try:
+            credentials = TokenLifecycleService(
+                self._session_factory,
+                self._token_cipher,
+                self._google_config,
+            ).get_fresh_credentials(user_id)
+        except TokenLifecycleError as error:
+            return self._finish_run(
+                oauth_account_id,
+                run_generation,
+                "failed",
+                [error.code],
+            )
+
+        adapter = GmailAdapter(credentials)
+        query = _gmail_search_query(start_at, end_at)
+        page_token: str | None = None
+        seen_page_tokens: set[str] = set()
+        pages_processed = 0
+        failed_page = False
+        error_categories: list[str] = []
+
+        while True:
+            try:
+                page = self._with_retries(
+                    lambda: adapter.list_messages(query, page_token)
+                )
+            except GmailAPIError as error:
+                error_categories.append(error.code)
+                failed_page = True
+                break
+
+            page_emails: list[tuple[str, datetime]] = []
+            skipped = 0
+            failed = 0
+            for message_id in page.message_ids:
+                try:
+                    metadata = self._with_retries(
+                        lambda message_id=message_id: adapter.get_message_metadata(
+                            message_id
+                        )
+                    )
+                except GmailAPIError as error:
+                    failed += 1
+                    error_categories.append(error.code)
+                    continue
+
+                received_at = _internal_date_to_datetime(metadata)
+                if not start_at <= received_at < end_at:
+                    skipped += 1
+                    continue
+                page_emails.append((metadata.message_id, received_at))
+
+            self._commit_page(
+                oauth_account_id,
+                run_generation,
+                page_emails,
+                messages_found=len(page.message_ids),
+                messages_skipped=skipped,
+                messages_failed=failed,
+                error_categories=error_categories,
+            )
+            pages_processed += 1
+
+            next_page_token = page.next_page_token
+            if next_page_token is None:
+                break
+            if next_page_token in seen_page_tokens:
+                error_categories.append("gmail_pagination_repeated")
+                failed_page = True
+                break
+            seen_page_tokens.add(next_page_token)
+            page_token = next_page_token
+
+        if failed_page or error_categories:
+            status = "partial" if pages_processed else "failed"
+        else:
+            status = "completed"
+        return self._finish_run(
+            oauth_account_id,
+            run_generation,
+            status,
+            error_categories,
+        )
+
+    def _with_retries(self, operation: Callable[[], _T]) -> _T:
+        for attempt in range(_MAX_RETRY_ATTEMPTS):
+            try:
+                return operation()
+            except GmailAPIError as error:
+                if not error.retryable or attempt == _MAX_RETRY_ATTEMPTS - 1:
+                    raise
+                self._sleep(0.5 * (2**attempt))
+        raise GmailSyncError("gmail_retry_exhausted")
+
+    def _utc_now(self) -> datetime:
+        now = self._clock()
+        if now.tzinfo is None or now.utcoffset() is None:
+            raise GmailSyncError("sync_clock_timezone_required")
+        return now.astimezone(UTC)
+
+    def _start_run(
+        self,
+        user_id: uuid.UUID,
+        start_at: datetime,
+        end_at: datetime,
+    ) -> tuple[uuid.UUID, int]:
+        with self._session_factory.begin() as db:
+            account = db.scalar(
+                select(OAuthAccount)
+                .where(OAuthAccount.user_id == user_id)
+                .with_for_update()
+            )
+            if account is None:
+                raise GmailSyncError("google_account_not_found")
+            if account.connection_status != "connected":
+                raise GmailSyncError("reauthorization_required")
+
+            run = db.scalar(
+                select(SyncRun)
+                .where(SyncRun.oauth_account_id == account.id)
+                .with_for_update()
+            )
+            if run is not None and run.status == "running":
+                last_progress_at = run.last_progress_at
+                if last_progress_at.tzinfo is None:
+                    last_progress_at = last_progress_at.replace(tzinfo=UTC)
+                if (
+                    end_at - last_progress_at.astimezone(UTC)
+                    <= _SYNC_STALE_AFTER
+                ):
+                    raise GmailSyncError("sync_already_running")
+
+            if run is None:
+                run = SyncRun(
+                    oauth_account_id=account.id,
+                    requested_start_at=start_at,
+                    requested_end_at=end_at,
+                    status="running",
+                    started_at=end_at,
+                    last_progress_at=end_at,
+                    run_generation=1,
+                    error_categories=[],
+                )
+                db.add(run)
+            else:
+                run.run_generation += 1
+                run.requested_start_at = start_at
+                run.requested_end_at = end_at
+                run.status = "running"
+                run.started_at = end_at
+                run.last_progress_at = end_at
+                run.finished_at = None
+                run.pages_processed = 0
+                run.messages_found = 0
+                run.messages_inserted = 0
+                run.messages_duplicate = 0
+                run.messages_skipped = 0
+                run.messages_failed = 0
+                run.error_categories = []
+            return account.id, run.run_generation
+
+    def _commit_page(
+        self,
+        oauth_account_id: uuid.UUID,
+        run_generation: int,
+        page_emails: Sequence[tuple[str, datetime]],
+        *,
+        messages_found: int,
+        messages_skipped: int,
+        messages_failed: int,
+        error_categories: Sequence[str],
+    ) -> None:
+        progress_at = self._utc_now()
+        with self._session_factory.begin() as db:
+            account = db.scalar(
+                select(OAuthAccount)
+                .where(OAuthAccount.id == oauth_account_id)
+                .with_for_update()
+            )
+            if account is None:
+                raise GmailSyncError("google_account_not_found")
+            run = db.scalar(
+                select(SyncRun)
+                .where(
+                    SyncRun.oauth_account_id == oauth_account_id,
+                    SyncRun.run_generation == run_generation,
+                    SyncRun.status == "running",
+                )
+                .with_for_update()
+            )
+            if run is None:
+                raise GmailSyncError("sync_run_not_active")
+
+            inserted = 0
+            duplicates = 0
+            for message_id, received_at in page_emails:
+                if self._insert_email(
+                    db,
+                    oauth_account_id,
+                    message_id,
+                    received_at,
+                ):
+                    inserted += 1
+                else:
+                    duplicates += 1
+
+            run.pages_processed += 1
+            run.last_progress_at = progress_at
+            run.messages_found += messages_found
+            run.messages_inserted += inserted
+            run.messages_duplicate += duplicates
+            run.messages_skipped += messages_skipped
+            run.messages_failed += messages_failed
+            run.error_categories = list(
+                dict.fromkeys([*run.error_categories, *error_categories])
+            )
+
+    def _insert_email(
+        self,
+        db: Session,
+        oauth_account_id: uuid.UUID,
+        message_id: str,
+        received_at: datetime,
+    ) -> bool:
+        values = {
+            "oauth_account_id": oauth_account_id,
+            "gmail_message_id": message_id,
+            "received_at": received_at,
+        }
+        dialect = db.get_bind().dialect.name
+        if dialect == "postgresql":
+            statement = postgresql_insert(Email).values(**values)
+        elif dialect == "sqlite":
+            statement = sqlite_insert(Email).values(**values)
+        else:
+            raise GmailSyncError("unsupported_database_dialect")
+        statement = statement.on_conflict_do_nothing(
+            index_elements=[Email.oauth_account_id, Email.gmail_message_id]
+        )
+        return db.execute(statement).rowcount == 1
+
+    def _finish_run(
+        self,
+        oauth_account_id: uuid.UUID,
+        run_generation: int,
+        status: str,
+        error_categories: Sequence[str],
+    ) -> dict[str, object]:
+        finished_at = self._utc_now()
+        with self._session_factory.begin() as db:
+            account = db.scalar(
+                select(OAuthAccount)
+                .where(OAuthAccount.id == oauth_account_id)
+                .with_for_update()
+            )
+            if account is None:
+                raise GmailSyncError("google_account_not_found")
+            run = db.scalar(
+                select(SyncRun)
+                .where(
+                    SyncRun.oauth_account_id == oauth_account_id,
+                    SyncRun.run_generation == run_generation,
+                    SyncRun.status == "running",
+                )
+                .with_for_update()
+            )
+            if run is None:
+                raise GmailSyncError("sync_run_not_active")
+            run.status = status
+            run.finished_at = finished_at
+            run.error_categories = list(
+                dict.fromkeys([*run.error_categories, *error_categories])
+            )
+            if status == "completed":
+                account.last_successful_sync_at = finished_at
+            return run.to_public_dict()
