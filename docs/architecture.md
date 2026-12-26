@@ -87,7 +87,7 @@ The application-list API publishes the canonical event type values, and the fron
 
 ### Analytics
 
-The dashboard supports inclusive application-date ranges in the user's local timezone, company, and current-status filters. Convert local date boundaries to UTC for querying event timestamps. An application's cohort date is the time of its active `application_received` event; if none exists, use the earliest active recorded event. If no active recorded event exists, omit that application from date-filtered results.
+The dashboard supports inclusive application-date ranges in the user's local timezone, company, and current-status filters. Convert local date boundaries to UTC for querying event timestamps. An application's cohort date is the time of its active `application_received` event; if none exists, use the earliest active recorded event. If no active recorded event exists, omit that application from date-filtered results. Without a date filter, users can independently include eventless applications in the Sankey and in metric denominators; both options default to off. Eventless applications have no current status and do not match a current-status filter.
 
 Use unique applications for all counts. Conversion and outcome rates exclude incomplete applications, while the Sankey includes them. The agreed metrics are:
 
@@ -95,7 +95,7 @@ Use unique applications for all counts. Conversion and outcome rates exclude inc
 - Interview-to-offer: complete cohort applications whose current status is offer divided by complete cohort applications with an active interview event.
 - Application-to-offer and application-to-rejection: complete cohort applications whose current status is offer or rejected, respectively, divided by all complete cohort applications.
 
-The Sankey follows each application's observed active-event progression using the recruiting statuses defined above. Do not infer skipped stages: connect consecutive observed stages directly. Numbered interview rounds remain distinct stages. Terminal events branch from the last observed stage; an ongoing application ends at its latest active stage. Route conflicting chronology or terminal histories to a “Needs review” bucket rather than inventing an order. Do not add “Ghosted”, “Accepted”, “Declined”, or “No Answer” as statuses; these are not represented in the MVP event model.
+The Sankey follows each application's observed active-event progression using the recruiting statuses defined above. Do not infer skipped stages: connect consecutive observed stages directly. Numbered interview rounds remain distinct stages. Terminal events branch from the last observed stage; an ongoing application ends at its latest active stage. Route conflicting chronology or terminal histories to a “Needs review” bucket rather than inventing an order. When the user includes eventless applications, represent each as an application received with no subsequent progress and explain that it is treated as an application submitted that went nowhere; this is a visualization convention, not a recorded event. Do not add “Ghosted”, “Accepted”, “Declined”, or “No Answer” as statuses; these are not represented in the MVP event model.
 
 ## Privacy and security boundaries
 
