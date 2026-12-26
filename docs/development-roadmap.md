@@ -35,24 +35,24 @@
 
 ## Phase 3: Classification and review
 
-- Define the extraction schema for recruiting relevance, company, role, internship period, and event.
-- Implement a provider adapter for structured extraction; do not select or enable an external provider until its privacy and data-handling terms are approved.
+- Define the extraction schema for recruiting relevance and company, role, internship period, and event associations.
+- Keep structured extraction behind the provider adapter boundary and use the selected local MLX-LM runtime. Do not send email text to a hosted provider unless its privacy and data-handling terms are approved.
 - Validate output shape and values before use.
-- Apply the fixed `0.80` confidence threshold. Auto-accept recruiting results only when company, role, internship period, and event are present and valid; interview events also require a positive round number. Route missing, ambiguous, inconsistent, or below-threshold results to review.
+- Apply the fixed `0.80` confidence threshold and validate required fields. All model results currently require human review, including complete high-confidence and non-recruiting results. Keep automatic acceptance disabled pending a new untouched evaluation and a later product decision.
 - Preserve AI output and human correction, with correction authoritative.
-- Provide a review workflow for uncertain or incomplete results.
+- Keep incomplete as a review/data-quality state, separate from recruiting status, and provide a review workflow.
 
 **Exit condition:** malformed, low-confidence, or under-specified results cannot silently become canonical application data.
 
 ## Phase 4: Application grouping and event history
 
-- Group by company + role + internship period.
+- Group by company + role + internship period. Associate each email with one application by default; support multiple application links only when the email explicitly describes multiple applications.
 - Route ambiguous or missing identity information for human review.
 - Persist recruiting event history with numbered interview rounds.
+- Expect recorded nonterminal events in the order application received → under review → online assessment → interview rounds in ascending order. Flag conflicting timestamps for human correction; do not silently alter dates or reorder events.
 - Derive current application status from valid event history.
-- Treat rejection and withdrawal as terminal; represent a new position or internship period as a new application.
+- Treat rejection, offer, and withdrawal as terminal events that may occur at any point; represent a new position or internship period as a new application.
 - Ensure reprocessing respects human corrections and does not duplicate events.
-- Decide whether incomplete is a lifecycle status or a separate review/data-quality state before implementing status behavior.
 
 **Exit condition:** applications show their event history and current status, including corrections, without duplicate records on reprocessing.
 
@@ -88,12 +88,9 @@ Do not add account deletion, background queues, Gmail push notifications, real-t
 
 ## Decisions to settle before affected phases
 
-1. LLM provider, permitted payload fields, user consent, and provider retention/training policy.
-2. Whether incomplete is a recruiting status or a review/data-quality state.
-3. Date cohort semantics and definitions for any additional outcome rates.
-4. Whether one email may link to more than one application.
-5. Missing-role/period grouping, manual merge/split behavior, and correction history.
-6. Event ordering and supersession behavior for conflicting or out-of-order timestamps.
+1. Date cohort semantics and definitions for any additional outcome rates.
+2. Missing-role/period grouping and manual merge/split behavior.
+3. Event supersession behavior beyond human correction of conflicting timestamps.
 
 ## Testing strategy
 
@@ -101,7 +98,8 @@ Do not add account deletion, background queues, Gmail push notifications, real-t
 
 - Structured extraction validation, confidence, and required-field review decisions.
 - Application identity/grouping, including missing or ambiguous fields.
-- Event ordering, terminal event behavior, interview round handling, and current-status derivation.
+- Event ordering, timestamp-conflict review, terminal event behavior, interview round handling, and current-status derivation.
+- Default single-application email links and explicitly multi-application emails.
 - Human corrections followed by reprocessing.
 - Idempotency for repeated and overlapping Gmail syncs.
 - Analytics cohort membership, unique application counts, filters, and incomplete exclusion.

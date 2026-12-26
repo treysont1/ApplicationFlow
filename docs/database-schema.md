@@ -107,10 +107,12 @@ Suggested attributes:
 - `company_id` → `companies.id`
 - role/title
 - internship period, if known
+- review/data-quality state, including whether the application is incomplete
 - `created_at`, `updated_at`
-- optional review/data-quality fields
 
 The application identity is company + role + internship period. Add a uniqueness rule only when normalization and missing-value behavior are defined; an overly strict constraint could prevent legitimate repeat internships or ambiguous cases. Cases that cannot be reliably grouped should go to human review.
+
+“Incomplete” is a review/data-quality state, not a recruiting lifecycle status. Keep it separate from the status derived from application events.
 
 ### `application_events`
 
@@ -139,9 +141,9 @@ Initial event types:
 - `offer`
 - `withdrawn`
 
-“Ghosted” is deferred and is not an event type. Rejection and withdrawal are terminal events; a later internship period or position is represented by a new application. Current status is derived from valid event history, not stored as a second authoritative value.
+“Ghosted” is deferred and is not an event type. Rejection, offer, and withdrawal are terminal events and may occur at any point in the progression, including when intermediate events are absent. No later recruiting event is valid for that application; a later internship period or position is represented by a new application. Current status is derived from valid event history, not stored as a second authoritative value.
 
-The exact database constraint for interview round and rules for event ordering/supersession remain to be defined alongside service behavior.
+The expected order for recorded nonterminal events is application received, under review, online assessment, then interview rounds in ascending order. If timestamps conflict with this progression, flag the history for human correction rather than silently changing dates or reordering events. The exact database constraint for interview round and event supersession rules remain to be defined alongside service behavior.
 
 ### `email_classifications`
 
@@ -163,9 +165,9 @@ Keep the latest AI result and human correction in separate fields. The correctio
 
 Database constraints require an AI result for `accepted` records and a human correction for `corrected` records. `review_required` records must not already have a human correction.
 
-### `application_email_links` (only if needed)
+### `application_email_links`
 
-Use an explicit link table if one email can support multiple applications or if application association needs independent confidence/provenance.
+An email normally links to one application. Use this link table to support the explicit exception where an email describes multiple applications, and to retain link provenance if needed.
 
 Suggested attributes:
 
@@ -174,8 +176,6 @@ Suggested attributes:
 - link origin and confidence, if needed
 
 Unique `(application_id, email_id)`.
-
-If the domain guarantees exactly one application per email, a nullable application foreign key on the classification/event record may be simpler. Confirm the one-to-many/many-to-many rule before choosing.
 
 ## Relationship summary
 
@@ -187,7 +187,7 @@ oauth_accounts 1 --- 0..1 latest sync_run
 companies 1 --- many applications
 applications 1 --- many application_events
 emails 1 --- 0..1 email_classifications
-emails many --- many applications (only if supported by product rules)
+emails many --- many applications (normally one application per email; multiple only when explicitly described)
 ```
 
 ## Integrity and idempotency
@@ -211,8 +211,6 @@ The definition of the date cohort (for example, application creation versus firs
 
 ## Unresolved schema choices
 
-- Whether “incomplete” is modeled as a review/data-quality flag or an application lifecycle status.
-- Whether one email can relate to multiple applications.
 - How to identify duplicates when company, role, or internship period is incomplete.
 - What metadata is necessary beyond Gmail message ID and received timestamp.
-- Event uniqueness, ordering, and supersession constraints.
+- Event uniqueness, interview-round constraints, and supersession behavior.

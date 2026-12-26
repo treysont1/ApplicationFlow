@@ -58,7 +58,7 @@ Repeated or overlapping synchronization must not create duplicate email records,
 
 ### Classification and review
 
-The initial local classifier uses MLX-LM with `mlx-community/Qwen3-8B-4bit` at a pinned revision. It extracts recruiting relevance, company, role, internship period, and a recruiting event. Validate all structured output before using it. The fixed overall confidence threshold remains `0.80`, and company, role, internship period, and event are required for a complete recruiting result; an interview event also requires a positive round number. Missing or ambiguous values and below-threshold confidence route to human review. In addition, every model result currently requires human review, including complete high-confidence and non-recruiting results. Automatic acceptance is disabled pending a new untouched evaluation and a later product decision.
+The initial local classifier uses MLX-LM with `mlx-community/Qwen3-8B-4bit` at a pinned revision. It extracts recruiting relevance, company, role, internship period, and recruiting event associations. An email normally maps to one application; allow multiple application associations only when the email explicitly describes multiple positions or internship periods. Ambiguous associations route to human review. Validate all structured output before using it. The fixed overall confidence threshold remains `0.80`, and company, role, internship period, and event are required for a complete recruiting result; an interview event also requires a positive round number. Missing or ambiguous values and below-threshold confidence route to human review. In addition, every model result currently requires human review, including complete high-confidence and non-recruiting results. Automatic acceptance is disabled pending a new untouched evaluation and a later product decision.
 
 Preserve the latest validated AI result and any human correction separately on one classification record per email. The human correction is authoritative for display and subsequent processing; automated reprocessing must not overwrite it. Correction revision history is not part of the MVP.
 
@@ -66,23 +66,18 @@ Keep classification behind the provider-neutral adapter boundary. The selected M
 
 ### Application management
 
-An application represents one company, role, and internship period. A company may have multiple applications. When role or period cannot be reliably distinguished, route the result for review instead of silently merging or splitting applications.
+An application represents one company, role, and internship period. A company may have multiple applications. When role or period cannot be reliably distinguished, route the result for review instead of silently merging or splitting applications. An email is associated with one application by default; permit multiple associations only when the email explicitly describes multiple applications.
 
-Model recruiting progress as an event history. The fixed lifecycle includes:
+Model recruiting progress as an event history. The expected order for recorded nonterminal events is:
 
 - Application received
 - Under review
 - Online assessment
 - Interview round, with a round number
-- Rejected
-- Offer
-- Withdrawn
 
-Rejection and withdrawal are terminal events. A new position or internship period is a new application. “Ghosted” is deferred from the MVP and is not an event or status in the initial model.
+Interview rounds progress in ascending order. Rejection, offer, and withdrawal may occur at any point, including when intermediate events are absent, and are terminal events. No later recruiting event is valid for that application after a terminal event. A new position or internship period is a new application. “Ghosted” is deferred from the MVP and is not an event or status in the initial model.
 
-Current application status should be derived from its valid event history rather than maintained as an independent source of truth. The exact ordering and correction rules for conflicting or out-of-order event timestamps still need to be specified.
-
-“Incomplete” is supported, but whether it is a recruiting lifecycle status or a separate data-quality/review state remains unresolved. Prefer modeling it separately from recruiting outcomes if it means that evidence or required application details are missing.
+Current application status should be derived from its valid event history rather than maintained as an independent source of truth. If event timestamps conflict with the expected progression, flag the history for human correction; do not silently reorder events or change timestamps. Keep “incomplete” as a review/data-quality state, separate from recruiting lifecycle status.
 
 ### Analytics
 
@@ -125,7 +120,6 @@ The frontend should organize screens and state by feature (authentication, appli
 Before implementing the affected behavior, settle:
 
 1. Whether to enable automatic acceptance after a new untouched evaluation of the local classifier.
-2. Whether “incomplete” is a recruiting status or a data-quality/review state.
-3. Date cohort semantics and definitions for any additional offer/rejection rates.
-4. Handling of missing role/period and manual merge/split behavior.
-5. Event correction, supersession, and out-of-order timestamp rules.
+2. Date cohort semantics and definitions for any additional offer/rejection rates.
+3. Handling of missing role/period and manual merge/split behavior.
+4. Event supersession behavior beyond human correction of conflicting timestamps.
