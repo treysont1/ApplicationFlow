@@ -38,6 +38,7 @@ export type ApplicationEmail = {
 
 export type Application = {
   id: string
+  company_id: string
   company: string
   role: string | null
   internship_period: string | null
@@ -120,6 +121,7 @@ export function isApplication(value: unknown): value is Application {
   return (
     isRecord(value) &&
     typeof value.id === 'string' &&
+    typeof value.company_id === 'string' &&
     typeof value.company === 'string' &&
     isNullableString(value.role) &&
     isNullableString(value.internship_period) &&

@@ -147,6 +147,12 @@ def test_application_list_and_detail_return_owner_scoped_metadata(
     assert list_response.headers["Cache-Control"] == "no-store"
     assert list_response.json["event_types"] == list(EVENT_TYPES)
     assert len(list_response.json["applications"]) == 1
+    assert list_response.json["applications"][0]["company_id"] == (
+        detail_response.json["application"]["company_id"]
+    )
+    assert str(uuid.UUID(list_response.json["applications"][0]["company_id"])) == (
+        list_response.json["applications"][0]["company_id"]
+    )
     assert list_response.json["applications"][0]["current_status"] == (
         "application_received"
     )

@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react'
+import AnalyticsDashboard from './components/AnalyticsDashboard'
 import ApplicationsPanel from './components/ApplicationsPanel'
 import GmailSyncPanel from './components/GmailSyncPanel'
 import ReviewQueue from './components/ReviewQueue'
@@ -97,6 +98,7 @@ function App() {
         }
         refreshKey={dataRefreshKey}
       />
+      <AnalyticsDashboard refreshKey={dataRefreshKey} />
       <ApplicationsPanel refreshKey={dataRefreshKey} />
     </main>
   )

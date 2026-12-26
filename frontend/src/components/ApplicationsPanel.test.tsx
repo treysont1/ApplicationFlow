@@ -22,6 +22,7 @@ function application(
 ) {
   return {
     id,
+    company_id: 'company-1',
     company: 'Example Corp',
     role: 'Software Engineering Intern',
     internship_period: 'Summer 2027',
@@ -294,7 +295,7 @@ describe('application history and grouping actions', () => {
 
     render(<ApplicationsPanel />)
     await screen.findByRole('heading', { name: /Example Corp/ })
-    fireEvent.change(screen.getByLabelText('Event'), {
+    fireEvent.change(await screen.findByLabelText('Event'), {
       target: { value: 'under_review' },
     })
     fireEvent.click(screen.getByRole('button', { name: 'Save replacement' }))

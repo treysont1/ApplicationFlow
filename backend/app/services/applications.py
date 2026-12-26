@@ -631,6 +631,7 @@ class ApplicationService:
         )
         result: dict[str, object] = {
             "id": str(application.id),
+            "company_id": str(application.company_id),
             "company": application.company.name,
             "role": application.role,
             "internship_period": application.internship_period,

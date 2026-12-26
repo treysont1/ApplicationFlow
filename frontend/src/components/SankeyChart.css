@@ -1,0 +1,40 @@
+.analytics-sankey-hint {
+  display: none;
+}
+
+.analytics-sankey-viewport {
+  width: 100%;
+  overflow-x: auto;
+}
+
+.analytics-sankey-viewport:focus-visible {
+  outline: 2px solid #286344;
+  outline-offset: 3px;
+}
+
+.analytics-sankey-chart {
+  position: relative;
+  min-height: 26rem;
+  width: 100%;
+}
+
+.analytics-sankey-accessible-data {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
+}
+
+@media (max-width: 560px) {
+  .analytics-sankey-hint {
+    display: block;
+    margin: -0.5rem 0 0.75rem;
+    color: #64736a;
+    font-size: 0.8rem;
+  }
+}

@@ -31,6 +31,11 @@ function mockFetch(
       if (String(input) === '/api/sync/status') {
         return Promise.resolve(new Response(null, { status: 401 }))
       }
+      if (String(input).startsWith('/api/analytics')) {
+        return Promise.resolve(
+          jsonResponse({ error: 'authentication_required' }, 401),
+        )
+      }
       if (String(input) === '/api/classifications/review') {
         return Promise.resolve(
           jsonResponse({ error: 'authentication_required' }, 401),
@@ -191,6 +196,7 @@ describe('sync and review integration', () => {
     }
     const application = {
       id: 'application-after-review',
+      company_id: 'company-after-review',
       company: 'Synced Corp',
       role: 'Software Engineering Intern',
       internship_period: 'Summer 2027',
@@ -221,6 +227,37 @@ describe('sync and review integration', () => {
           return jsonResponse({
             connection_status: 'connected',
             sync_run: null,
+          })
+        }
+        if (path.startsWith('/api/analytics')) {
+          return jsonResponse({
+            analytics: {
+              application_count: 0,
+              eventless_application_count: 0,
+              metrics: {
+                application_to_interview: {
+                  numerator: 0,
+                  denominator: 0,
+                  rate: null,
+                },
+                interview_to_offer: {
+                  numerator: 0,
+                  denominator: 0,
+                  rate: null,
+                },
+                application_to_offer: {
+                  numerator: 0,
+                  denominator: 0,
+                  rate: null,
+                },
+                application_to_rejection: {
+                  numerator: 0,
+                  denominator: 0,
+                  rate: null,
+                },
+              },
+              sankey_paths: [],
+            },
           })
         }
         if (path === '/api/classifications/review') {
@@ -308,6 +345,6 @@ describe('sync and review integration', () => {
       ).toBe(true)
     })
     expect(await screen.findAllByText('Application Received')).not.toHaveLength(0)
-    expect(applicationRequests).toBe(3)
+    expect(applicationRequests).toBe(6)
   })
 })
