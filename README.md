@@ -76,6 +76,18 @@ The Gmail read-only scope is classified by Google as restricted. External produc
 - npm
 - SQLite for database and migration work; the API liveness check does not require a database connection
 
+On macOS with Apple Silicon, application classification uses the optional MLX-LM
+runtime. The tested version is `mlx-lm==0.32.2`, pinned in
+[requirements-mlx.txt](./backend/requirements-mlx.txt). Install it from the
+`backend/` directory with the virtual environment active:
+
+```bash
+python -m pip install -r requirements-mlx.txt
+```
+
+This optional dependency is not needed to start the backend, but is required to
+classify messages. See the [MLX runtime notes](./backend/evaluation/README.md#application-runtime).
+
 ### Start the backend
 
 ```bash
