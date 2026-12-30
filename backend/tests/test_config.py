@@ -19,8 +19,8 @@ def test_validate_google_oauth_settings_accepts_complete_configuration() -> None
         "SECRET_KEY": "session-key",
         "GOOGLE_CLIENT_ID": "client-id",
         "GOOGLE_CLIENT_SECRET": "client-secret",
-        "GOOGLE_REDIRECT_URI": "http://localhost:5000/api/auth/google/callback",
-        "FRONTEND_URL": "http://localhost:5173",
+        "GOOGLE_REDIRECT_URI": "http://127.0.0.1:5000/api/auth/google/callback",
+        "FRONTEND_URL": "http://127.0.0.1:5173",
         "GOOGLE_TOKEN_ENCRYPTION_KEY": "token-key",
     }
 
@@ -32,7 +32,7 @@ def test_validate_google_oauth_settings_rejects_unsafe_frontend_redirect() -> No
         "SECRET_KEY": "session-key",
         "GOOGLE_CLIENT_ID": "client-id",
         "GOOGLE_CLIENT_SECRET": "client-secret",
-        "GOOGLE_REDIRECT_URI": "http://localhost:5000/api/auth/google/callback",
+        "GOOGLE_REDIRECT_URI": "http://127.0.0.1:5000/api/auth/google/callback",
         "FRONTEND_URL": "javascript:alert(1)",
         "GOOGLE_TOKEN_ENCRYPTION_KEY": "token-key",
     }

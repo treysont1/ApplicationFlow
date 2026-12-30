@@ -31,8 +31,8 @@ def classification_api_context() -> Iterator[
         SECRET_KEY="test-secret",
         GOOGLE_CLIENT_ID="test-client",
         GOOGLE_CLIENT_SECRET="test-secret",
-        GOOGLE_REDIRECT_URI="http://localhost:5000/api/auth/google/callback",
-        FRONTEND_URL="http://localhost:5173",
+        GOOGLE_REDIRECT_URI="http://127.0.0.1:5000/api/auth/google/callback",
+        FRONTEND_URL="http://127.0.0.1:5173",
         GOOGLE_TOKEN_ENCRYPTION_KEY=Fernet.generate_key().decode("ascii"),
     )
     app.extensions["db_session_factory"] = session_factory

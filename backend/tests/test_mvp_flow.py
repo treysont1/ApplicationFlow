@@ -29,8 +29,8 @@ def test_mvp_flow_connects_syncs_reviews_and_reports_analytics(
         SECRET_KEY="mvp-flow-test-secret",
         GOOGLE_CLIENT_ID="test-client-id",
         GOOGLE_CLIENT_SECRET="test-client-secret",
-        GOOGLE_REDIRECT_URI="http://localhost:5000/api/auth/google/callback",
-        FRONTEND_URL="http://localhost:5173",
+        GOOGLE_REDIRECT_URI="http://127.0.0.1:5000/api/auth/google/callback",
+        FRONTEND_URL="http://127.0.0.1:5173",
         GOOGLE_TOKEN_ENCRYPTION_KEY=Fernet.generate_key().decode("ascii"),
     )
     app.extensions["db_session_factory"] = session_factory

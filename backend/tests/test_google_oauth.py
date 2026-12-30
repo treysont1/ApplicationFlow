@@ -1,10 +1,12 @@
 import base64
 import hashlib
+import logging
 from datetime import UTC, datetime
 from types import SimpleNamespace
 from urllib.parse import parse_qs, urlparse
 
 import pytest
+from oauthlib.oauth2.rfc6749.errors import InvalidGrantError
 
 from app.integrations.google import oauth
 
@@ -14,7 +16,7 @@ def oauth_config() -> dict[str, str]:
     return {
         "GOOGLE_CLIENT_ID": "client-id",
         "GOOGLE_CLIENT_SECRET": "client-secret",
-        "GOOGLE_REDIRECT_URI": "http://localhost:5000/api/auth/google/callback",
+        "GOOGLE_REDIRECT_URI": "http://127.0.0.1:5000/api/auth/google/callback",
     }
 
 
@@ -97,7 +99,7 @@ def test_complete_authorization_validates_identity_and_granted_scopes(
         "expected-state",
         "expected-nonce",
         "code-verifier",
-        "http://localhost:5000/api/auth/google/callback?state=expected-state&code=authorization-code",
+        "http://127.0.0.1:5000/api/auth/google/callback?state=expected-state&code=authorization-code",
     )
 
     assert grant.identity.subject == "google-subject"
@@ -106,6 +108,36 @@ def test_complete_authorization_validates_identity_and_granted_scopes(
     assert grant.access_token == "access-token"
     assert "access-token" not in repr(grant)
     assert "refresh-token" not in repr(grant)
+
+
+def test_token_exchange_logs_only_sanitized_provider_error(
+    caplog: pytest.LogCaptureFixture,
+    monkeypatch: pytest.MonkeyPatch,
+    oauth_config: dict[str, str],
+) -> None:
+    class FailedFlow:
+        def fetch_token(self, **kwargs: str) -> None:
+            raise InvalidGrantError(description="sensitive provider response")
+
+    monkeypatch.setattr(oauth, "create_google_flow", lambda *args: FailedFlow())
+
+    with caplog.at_level(logging.WARNING, logger=oauth.__name__):
+        with pytest.raises(
+            oauth.GoogleOAuthError,
+            match="authorization_exchange_failed",
+        ):
+            oauth.complete_google_authorization(
+                oauth_config,
+                "expected-state",
+                "expected-nonce",
+                "code-verifier",
+                "http://127.0.0.1:5000/api/auth/google/callback"
+                "?state=expected-state&code=authorization-code",
+            )
+
+    assert "invalid_grant" in caplog.text
+    assert "sensitive provider response" not in caplog.text
+    assert "authorization-code" not in caplog.text
 
 
 @pytest.mark.parametrize(
@@ -154,7 +186,7 @@ def test_complete_authorization_rejects_bad_nonce_or_unverified_email(
             "expected-state",
             "expected-nonce",
             "code-verifier",
-            "http://localhost:5000/api/auth/google/callback?state=expected-state&code=authorization-code",
+            "http://127.0.0.1:5000/api/auth/google/callback?state=expected-state&code=authorization-code",
         )
 
     assert error.value.code == expected_code
@@ -175,7 +207,7 @@ def test_complete_authorization_rejects_missing_gmail_readonly_scope(
             "expected-state",
             "expected-nonce",
             "code-verifier",
-            "http://localhost:5000/api/auth/google/callback?state=expected-state&code=authorization-code",
+            "http://127.0.0.1:5000/api/auth/google/callback?state=expected-state&code=authorization-code",
         )
 
     assert error.value.code == "gmail_readonly_scope_required"
@@ -193,7 +225,7 @@ def test_complete_authorization_does_not_infer_granted_scope_from_requested_scop
             "expected-state",
             "expected-nonce",
             "code-verifier",
-            "http://localhost:5000/api/auth/google/callback?state=expected-state&code=authorization-code",
+            "http://127.0.0.1:5000/api/auth/google/callback?state=expected-state&code=authorization-code",
         )
 
     assert error.value.code == "invalid_granted_scopes"
@@ -223,7 +255,7 @@ def test_complete_authorization_rejects_unapproved_gmail_scopes(
             "expected-state",
             "expected-nonce",
             "code-verifier",
-            "http://localhost:5000/api/auth/google/callback?state=expected-state&code=authorization-code",
+            "http://127.0.0.1:5000/api/auth/google/callback?state=expected-state&code=authorization-code",
         )
 
     assert error.value.code == "unapproved_gmail_scope"
