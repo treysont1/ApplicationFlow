@@ -82,11 +82,17 @@ Suggested attributes:
 
 - `oauth_account_id` → `oauth_accounts.id` (primary key)
 - requested UTC start and end timestamps
-- status (`running`, `completed`, `partial`, or `failed`)
-- start, latest page-progress, and finish timestamps
+- status (`running`, `completed`, `partial`, `failed`, or `cancelled`)
+- phase (`metadata`, `classification`, or `completed`)
+- requested UTC start and end, latest progress, and finish timestamps
+- metadata and classification coverage-through timestamps
+- current date-window start and end timestamps
+- whether cancellation was requested
 - internal run generation used to reject writes from a superseded worker
 - aggregate page, found, inserted, duplicate, skipped, and failed counts
 - sanitized error categories only
+
+Each phase scans consecutive seven-day windows. A coverage-through timestamp advances only after a window's Gmail pagination completes, so it represents calendar-range coverage rather than an estimate based on page or message counts. Cancellation is cooperative: already committed pages and classifications are preserved, and the worker records a terminal `cancelled` status at its next safe checkpoint.
 
 The progress timestamp supports recovery from a process interruption: a later manual sync may replace a `running` summary only when its latest progress is more than 60 minutes old. Existing summaries are backfilled from their start timestamp when this field is added.
 

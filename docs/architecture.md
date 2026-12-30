@@ -66,10 +66,11 @@ change.
 1. Connect one Gmail identity using Google OAuth with read-only access.
 2. Fetch messages using a six-month default lookback.
 3. Allow the user to choose a lookback up to 24 months; require confirmation for a period longer than the default.
-4. Store the Gmail message ID and received timestamp for every message in the requested window.
-5. Run a separate high-recall Gmail keyword query over the same date window. Retrieve full content only for unclassified matches, parse text transiently, and skip attachment content. Fetch content again only on demand when a user opens a review preview.
-6. Classify candidates locally during manual sync. Do not persist message bodies; all model results currently require human review.
-7. Report synchronization failures explicitly and allow a safe retry. Persist synchronization progress after each metadata page and classification write; a later manual request may recover a run only after more than 60 minutes without progress. A run generation fences writes from any superseded worker.
+4. Scan the requested range in consecutive seven-day windows. Store the Gmail message ID and received timestamp for every message in each completed window. Report metadata and classification date coverage separately; only advance a coverage date after the window's Gmail pagination finishes.
+5. Run a separate high-recall Gmail keyword query over the same date windows. Retrieve full content only for unclassified matches, parse text transiently, and skip attachment content. Fetch content again only on demand when a user opens a review preview.
+6. Classify candidates locally during manual sync. Do not persist message bodies; all model results currently require human review. The recruiting-keyword filter bounds which messages reach classification, so the review queue is not a guarantee that every message in the lookback was classified.
+7. Allow cancellation through an authenticated API request. Cancellation is cooperative at safe checkpoints, preserves completed metadata and classifications, and records a terminal `cancelled` state.
+8. Report synchronization failures explicitly and allow a safe retry. Persist progress after metadata pages, date windows, and classification writes; a later manual request may recover a run only after more than 60 minutes without progress. A run generation fences writes from any superseded worker.
 
 Repeated or overlapping synchronization must not create duplicate email records, classifications, application links, or events.
 

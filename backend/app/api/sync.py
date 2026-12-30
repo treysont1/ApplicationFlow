@@ -11,7 +11,11 @@ from app.api.session_auth import current_user_id
 from app.integrations.mlx import MLXStructuredClassifier
 from app.models import OAuthAccount, SyncRun
 from app.security.tokens import TokenCipher
-from app.services.gmail_sync import GmailSyncError, GmailSyncService
+from app.services.gmail_sync import (
+    GmailSyncError,
+    GmailSyncService,
+    request_sync_cancellation,
+)
 
 
 sync_blueprint = Blueprint("sync", __name__)
@@ -51,6 +55,7 @@ def _sync_error_response(error: GmailSyncError) -> tuple[Response, int]:
         "reauthorization_required",
         "sync_already_running",
         "sync_run_not_active",
+        "sync_not_running",
     }:
         status_code = 409
     else:
@@ -180,3 +185,30 @@ def sync_status() -> tuple[Response, int] | Response:
             "sync_run": result,
         }
     )
+
+
+@sync_blueprint.post("/sync/cancel")
+def cancel_sync() -> tuple[Response, int] | Response:
+    user_id = current_user_id()
+    if user_id is None:
+        return _error_response("authentication_required", "Sign in first.", 401)
+    session_factory = _session_factory()
+    if session_factory is None:
+        return _error_response(
+            "database_not_configured",
+            "Configure the database before cancelling Gmail synchronization.",
+            503,
+        )
+
+    try:
+        sync_run = request_sync_cancellation(session_factory, user_id)
+    except GmailSyncError as error:
+        return _sync_error_response(error)
+    except SQLAlchemyError:
+        current_app.logger.error("Gmail synchronization cancellation failed.")
+        return _error_response(
+            "database_unavailable",
+            "Gmail synchronization cancellation could not access the database.",
+            503,
+        )
+    return _no_store_json({"sync_run": sync_run})

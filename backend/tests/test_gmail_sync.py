@@ -22,7 +22,21 @@ from app.integrations.google.gmail import (
 )
 from app.models import Email, EmailClassification, OAuthAccount, SyncRun, User
 from app.security.tokens import TokenCipher
-from app.services.gmail_sync import GmailSyncError, GmailSyncService
+from app.services.gmail_sync import (
+    GmailSyncError,
+    GmailSyncService,
+    request_sync_cancellation,
+)
+
+
+@pytest.fixture(autouse=True)
+def use_one_window_for_existing_sync_scenarios(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(
+        "app.services.gmail_sync._SYNC_WINDOW",
+        timedelta(days=365 * 3),
+    )
 
 
 @pytest.fixture
@@ -701,3 +715,139 @@ def test_sync_classifies_only_keyword_candidates_and_skips_already_classified(
     assert "Your application is under review." not in str(
         classifications[0].ai_result
     )
+
+
+def test_sync_tracks_completed_date_windows_for_both_phases(
+    sync_context: tuple[sessionmaker[Session], TokenCipher, uuid.UUID],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    session_factory, token_cipher, user_id = sync_context
+    monkeypatch.setattr(
+        "app.services.gmail_sync._SYNC_WINDOW",
+        timedelta(days=7),
+    )
+    now = datetime(2026, 12, 22, 12, 0, tzinfo=UTC)
+    queries: list[str] = []
+
+    class EmptyGmailAdapter(GmailAdapter):
+        def __init__(self, credentials: Credentials) -> None:
+            pass
+
+        def list_messages(
+            self,
+            query: str,
+            page_token: str | None = None,
+        ) -> GmailMessagePage:
+            queries.append(query)
+            return GmailMessagePage((), None)
+
+    class FakeClassifier:
+        def classify(self, message_text: str) -> object:
+            raise AssertionError("Empty windows should not classify messages.")
+
+    monkeypatch.setattr(
+        "app.services.gmail_sync.TokenLifecycleService.get_fresh_credentials",
+        lambda self, actual_user_id: Credentials(token="access-token"),
+    )
+    monkeypatch.setattr(
+        "app.services.gmail_sync.GmailAdapter",
+        EmptyGmailAdapter,
+    )
+    service = GmailSyncService(
+        session_factory,
+        token_cipher,
+        {
+            "GOOGLE_CLIENT_ID": "client-id",
+            "GOOGLE_CLIENT_SECRET": "client-secret",
+        },
+        classifier=FakeClassifier(),
+        clock=lambda: now,
+        sleep=lambda _: None,
+    )
+
+    result = service.run_sync(user_id, lookback_months=1)
+
+    window_count = 5
+    assert result["status"] == "completed"
+    assert result["phase"] == "completed"
+    assert result["metadata_covered_through_at"] == result["requested_end_at"]
+    assert (
+        result["classification_covered_through_at"]
+        == result["requested_end_at"]
+    )
+    assert result["current_window_start_at"] is None
+    assert len(queries) == window_count * 2
+    assert all(
+        "{" not in query for query in queries[:window_count]
+    )
+    assert all("{" in query for query in queries[window_count:])
+
+
+def test_sync_cancellation_preserves_completed_windows_and_saved_messages(
+    sync_context: tuple[sessionmaker[Session], TokenCipher, uuid.UUID],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    session_factory, token_cipher, user_id = sync_context
+    monkeypatch.setattr(
+        "app.services.gmail_sync._SYNC_WINDOW",
+        timedelta(days=7),
+    )
+    now = datetime(2026, 7, 22, 12, 0, tzinfo=UTC)
+    calls = 0
+
+    class CancellingGmailAdapter(GmailAdapter):
+        def __init__(self, credentials: Credentials) -> None:
+            pass
+
+        def list_messages(
+            self,
+            query: str,
+            page_token: str | None = None,
+        ) -> GmailMessagePage:
+            nonlocal calls
+            calls += 1
+            if calls == 2:
+                request_sync_cancellation(session_factory, user_id)
+            return GmailMessagePage(
+                ("saved-message",) if calls == 1 else (),
+                None,
+            )
+
+        def get_message_metadata(self, message_id: str) -> GmailMessageMetadata:
+            return _metadata(
+                message_id,
+                datetime(2026, 6, 25, 10, 0, tzinfo=UTC),
+            )
+
+    monkeypatch.setattr(
+        "app.services.gmail_sync.TokenLifecycleService.get_fresh_credentials",
+        lambda self, actual_user_id: Credentials(token="access-token"),
+    )
+    monkeypatch.setattr(
+        "app.services.gmail_sync.GmailAdapter",
+        CancellingGmailAdapter,
+    )
+    service = GmailSyncService(
+        session_factory,
+        token_cipher,
+        {
+            "GOOGLE_CLIENT_ID": "client-id",
+            "GOOGLE_CLIENT_SECRET": "client-secret",
+        },
+        clock=lambda: now,
+        sleep=lambda _: None,
+    )
+
+    result = service.run_sync(user_id, lookback_months=1)
+
+    with session_factory() as db:
+        emails = db.scalars(select(Email)).all()
+    assert result["status"] == "cancelled"
+    assert result["cancel_requested"] is True
+    assert result["metadata_covered_through_at"] == datetime(
+        2026, 6, 29, 12, 0, tzinfo=UTC
+    ).isoformat()
+    assert result["current_window_start_at"] == datetime(
+        2026, 6, 29, 12, 0, tzinfo=UTC
+    ).isoformat()
+    assert [email.gmail_message_id for email in emails] == ["saved-message"]

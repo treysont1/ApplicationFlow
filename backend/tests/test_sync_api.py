@@ -6,7 +6,7 @@ import pytest
 from cryptography.fernet import Fernet
 from flask import Flask
 from flask.testing import FlaskClient
-from sqlalchemy import create_engine
+from sqlalchemy import create_engine, select
 from sqlalchemy.orm import Session, sessionmaker
 
 from app import create_app
@@ -201,6 +201,58 @@ def test_sync_status_returns_only_the_latest_summary_for_the_session_user(
     assert response.json["sync_run"]["messages_inserted"] == 4
     assert response.json["sync_run"]["last_progress_at"].endswith("+00:00")
     assert "gmail_message_id" not in response.json["sync_run"]
+
+
+def test_cancel_sync_requests_cancellation_for_the_signed_in_users_run(
+    sync_api_client: tuple[
+        FlaskClient,
+        Flask,
+        sessionmaker[Session],
+        uuid.UUID,
+    ],
+) -> None:
+    client, _, session_factory, user_id = sync_api_client
+    now = datetime(2026, 12, 22, tzinfo=UTC)
+    with session_factory.begin() as db:
+        user = User(
+            id=user_id,
+            google_subject="google-subject",
+            verified_email="person@example.com",
+        )
+        db.add(user)
+        db.flush()
+        account = OAuthAccount(
+            user_id=user.id,
+            gmail_email="mailbox@example.com",
+            granted_scopes=["https://www.googleapis.com/auth/gmail.readonly"],
+            encrypted_access_token=b"encrypted-access",
+        )
+        db.add(account)
+        db.flush()
+        db.add(
+            SyncRun(
+                oauth_account_id=account.id,
+                requested_start_at=datetime(2026, 6, 22, tzinfo=UTC),
+                requested_end_at=now,
+                status="running",
+                started_at=now,
+                last_progress_at=now,
+                error_categories=[],
+            )
+        )
+    with client.session_transaction() as browser_session:
+        browser_session["user_id"] = str(user_id)
+
+    response = client.post("/api/sync/cancel")
+
+    assert response.status_code == 200
+    assert response.headers["Cache-Control"] == "no-store"
+    assert response.json["sync_run"]["status"] == "running"
+    assert response.json["sync_run"]["cancel_requested"] is True
+    with session_factory() as db:
+        run = db.scalar(select(SyncRun))
+    assert run is not None
+    assert run.cancel_requested is True
 
 
 def test_sync_status_reports_reauthorization_even_without_a_sync_run(

@@ -4,7 +4,13 @@ import './GmailSyncPanel.css'
 type SyncRun = {
   requested_start_at: string
   requested_end_at: string
-  status: 'running' | 'completed' | 'partial' | 'failed'
+  status: 'running' | 'completed' | 'partial' | 'failed' | 'cancelled'
+  phase: 'metadata' | 'classification' | 'completed'
+  metadata_covered_through_at: string | null
+  classification_covered_through_at: string | null
+  current_window_start_at: string | null
+  current_window_end_at: string | null
+  cancel_requested: boolean
   started_at: string
   last_progress_at: string
   finished_at: string | null
@@ -50,7 +56,20 @@ function isSyncRun(value: unknown): value is SyncRun {
     (value.status === 'running' ||
       value.status === 'completed' ||
       value.status === 'partial' ||
-      value.status === 'failed') &&
+      value.status === 'failed' ||
+      value.status === 'cancelled') &&
+    (value.phase === 'metadata' ||
+      value.phase === 'classification' ||
+      value.phase === 'completed') &&
+    (value.metadata_covered_through_at === null ||
+      typeof value.metadata_covered_through_at === 'string') &&
+    (value.classification_covered_through_at === null ||
+      typeof value.classification_covered_through_at === 'string') &&
+    (value.current_window_start_at === null ||
+      typeof value.current_window_start_at === 'string') &&
+    (value.current_window_end_at === null ||
+      typeof value.current_window_end_at === 'string') &&
+    typeof value.cancel_requested === 'boolean' &&
     typeof value.started_at === 'string' &&
     typeof value.last_progress_at === 'string' &&
     (value.finished_at === null || typeof value.finished_at === 'string') &&
@@ -63,6 +82,10 @@ function isSyncRun(value: unknown): value is SyncRun {
     Array.isArray(value.error_categories) &&
     value.error_categories.every((category) => typeof category === 'string')
   )
+}
+
+function isSyncRunResponse(value: unknown): value is { sync_run: SyncRun } {
+  return isRecord(value) && 'sync_run' in value && isSyncRun(value.sync_run)
 }
 
 function isSyncStatusResponse(
@@ -97,6 +120,8 @@ function errorMessage(code: string): string {
       return 'A Gmail sync is already running. Its status has been refreshed.'
     case 'sync_run_superseded':
       return 'This sync was superseded by a newer run. Refresh its status.'
+    case 'sync_not_running':
+      return 'There is no active Gmail sync to cancel.'
     case 'extended_lookback_confirmation_required':
       return 'Confirm the extended lookback period before continuing.'
     case 'invalid_lookback_months':
@@ -163,10 +188,47 @@ function formatTimestamp(value: string): string {
     : timestamp.toLocaleString()
 }
 
+function formatDate(value: string): string {
+  const timestamp = new Date(value)
+  return Number.isNaN(timestamp.getTime())
+    ? value
+    : timestamp.toLocaleDateString()
+}
+
+function coveragePercent(
+  start: string,
+  end: string,
+  coveredThrough: string | null,
+): number {
+  const startTime = new Date(start).getTime()
+  const endTime = new Date(end).getTime()
+  const coveredTime = coveredThrough
+    ? new Date(coveredThrough).getTime()
+    : startTime
+  if (
+    Number.isNaN(startTime) ||
+    Number.isNaN(endTime) ||
+    Number.isNaN(coveredTime) ||
+    endTime <= startTime
+  ) {
+    return 0
+  }
+  return Math.min(
+    100,
+    Math.max(
+      0,
+      Math.floor(((coveredTime - startTime) / (endTime - startTime)) * 100),
+    ),
+  )
+}
+
 function syncFailureMessage(
   syncRun: SyncRun,
   connectionStatus: GmailConnectionStatus,
 ): string {
+  if (syncRun.error_categories.includes('sync_interrupted')) {
+    return 'The sync was interrupted. Work already saved was kept; run sync again to continue.'
+  }
   if (syncRun.error_categories.includes('reauthorization_required')) {
     return connectionStatus === 'reauthorization_required'
       ? 'Gmail needs to be reconnected before another sync.'
@@ -194,6 +256,7 @@ export default function GmailSyncPanel({
   const [lookbackMonths, setLookbackMonths] = useState('6')
   const [confirmExtendedLookback, setConfirmExtendedLookback] = useState(false)
   const [syncing, setSyncing] = useState(false)
+  const [canceling, setCanceling] = useState(false)
   const [reauthorizationRequired, setReauthorizationRequired] = useState(false)
   const [syncError, setSyncError] = useState<string | null>(null)
   const [oauthFeedback, setOauthFeedback] = useState<string | null>(null)
@@ -251,6 +314,9 @@ export default function GmailSyncPanel({
   const syncStatus =
     syncState.kind === 'ready' ? syncState.syncRun?.status : undefined
   const shouldPoll = syncing || syncStatus === 'running'
+  const activeSync =
+    syncState.kind === 'ready' &&
+    syncState.syncRun?.status === 'running'
 
   useEffect(() => {
     if (!shouldPoll) {
@@ -278,6 +344,40 @@ export default function GmailSyncPanel({
     reauthorizationRequired ||
     (syncState.kind === 'ready' &&
       syncState.connectionStatus === 'reauthorization_required')
+  const displayedSyncRun =
+    syncState.kind === 'ready' ? syncState.syncRun : null
+
+  async function cancelSync() {
+    setSyncError(null)
+    setCanceling(true)
+    try {
+      const response = await fetch('/api/sync/cancel', { method: 'POST' })
+      const body: unknown = await response.json()
+      if (!response.ok) {
+        throw new ApiError(errorCodeFromResponse(body))
+      }
+      if (!isSyncRunResponse(body)) {
+        throw new Error(
+          'Backend returned an unexpected sync cancellation result.',
+        )
+      }
+      const cancelledRun = body.sync_run
+      setSyncState((current) =>
+        current.kind === 'ready'
+          ? { ...current, syncRun: cancelledRun }
+          : current,
+      )
+    } catch (error) {
+      setSyncError(
+        error instanceof ApiError
+          ? errorMessage(error.code)
+          : 'Unable to request sync cancellation. Try again.',
+      )
+      await refreshSyncStatus()
+    } finally {
+      setCanceling(false)
+    }
+  }
 
   async function startSync(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
@@ -397,39 +497,135 @@ export default function GmailSyncPanel({
 
       {syncState.kind === 'ready' && (
         <>
-          {syncState.syncRun !== null && (
+          {displayedSyncRun !== null && (
             <div className="sync-status" aria-live="polite">
               <p
-                className={`run-state run-state--${syncState.syncRun.status}`}
+                className={`run-state run-state--${displayedSyncRun.status}`}
               >
-                {syncState.syncRun.status === 'running' &&
+                {displayedSyncRun.status === 'running' &&
                   'Synchronization is running'}
-                {syncState.syncRun.status === 'completed' &&
-                  `Last sync completed ${formatTimestamp(syncState.syncRun.finished_at ?? syncState.syncRun.started_at)}`}
-                {syncState.syncRun.status === 'partial' &&
+                {displayedSyncRun.status === 'completed' &&
+                  `Last sync completed ${formatTimestamp(displayedSyncRun.finished_at ?? displayedSyncRun.started_at)}`}
+                {displayedSyncRun.status === 'partial' &&
                   'Last sync completed with some failures'}
-                {syncState.syncRun.status === 'failed' && 'Last sync failed'}
+                {displayedSyncRun.status === 'failed' && 'Last sync failed'}
+                {displayedSyncRun.status === 'cancelled' &&
+                  'Synchronization was cancelled'}
               </p>
-              {syncState.syncRun.status === 'running' && (
+              {displayedSyncRun.status === 'running' && (
                 <p className="sync-muted">
-                  Progress is saved after each page. Last progress:{' '}
-                  {formatTimestamp(syncState.syncRun.last_progress_at)}.
+                  Progress is saved as each date window completes. Last progress:{' '}
+                  {formatTimestamp(displayedSyncRun.last_progress_at)}.
                 </p>
               )}
+              {displayedSyncRun.status === 'running' &&
+                displayedSyncRun.cancel_requested && (
+                  <p className="sync-muted" role="status">
+                    Cancellation requested. The current operation will stop at
+                    its next safe checkpoint.
+                  </p>
+                )}
+              <div className="sync-progress-list">
+                {displayedSyncRun.phase === 'classification' && (
+                  <p className="sync-muted">
+                    Classification checks recruiting-keyword candidates only;
+                    other synced messages are not sent to the review queue.
+                  </p>
+                )}
+                {(
+                  [
+                    [
+                      'metadata',
+                      'Message metadata',
+                      displayedSyncRun.metadata_covered_through_at,
+                    ],
+                    [
+                      'classification',
+                      'Recruiting classification',
+                      displayedSyncRun.classification_covered_through_at,
+                    ],
+                  ] as const
+                )
+                  .filter(
+                    ([phase, , covered]) =>
+                      covered !== null ||
+                      displayedSyncRun.phase === phase,
+                  )
+                  .map(([phase, label, covered]) => {
+                    const percent = coveragePercent(
+                      displayedSyncRun.requested_start_at,
+                      displayedSyncRun.requested_end_at,
+                      covered,
+                    )
+                    const currentWindowStart =
+                      displayedSyncRun.current_window_start_at
+                    const currentWindowEnd =
+                      displayedSyncRun.current_window_end_at
+                    return (
+                      <div className="sync-progress" key={phase}>
+                        <div className="sync-progress-label">
+                          <span>{label}</span>
+                          <span>{percent}%</span>
+                        </div>
+                        <progress
+                          aria-label={`${label} lookback coverage`}
+                          max="100"
+                          value={percent}
+                        />
+                        <p className="sync-muted">
+                          {covered === null ||
+                          covered === displayedSyncRun.requested_start_at
+                            ? 'No date windows completed yet.'
+                            : `Scanned through ${formatDate(covered)} of ${formatDate(displayedSyncRun.requested_end_at)}.`}
+                          {currentWindowStart !== null &&
+                            currentWindowEnd !== null &&
+                            ` ${displayedSyncRun.status === 'running' ? 'Working on' : 'Stopped in'} ${formatDate(currentWindowStart)}–${formatDate(currentWindowEnd)}.`}
+                        </p>
+                      </div>
+                    )
+                  })}
+              </div>
               <p className="sync-counts">
-                {syncState.syncRun.pages_processed} pages ·{' '}
-                {syncState.syncRun.messages_found} messages found ·{' '}
-                {syncState.syncRun.messages_inserted} saved ·{' '}
-                {syncState.syncRun.messages_duplicate} duplicates ·{' '}
-                {syncState.syncRun.messages_failed} failed
+                {displayedSyncRun.pages_processed} metadata pages ·{' '}
+                {displayedSyncRun.messages_found} messages found ·{' '}
+                {displayedSyncRun.messages_inserted} saved ·{' '}
+                {displayedSyncRun.messages_duplicate} duplicates ·{' '}
+                {displayedSyncRun.messages_failed} failed
               </p>
-              {(syncState.syncRun.status === 'partial' ||
-                syncState.syncRun.status === 'failed') && (
+              {(displayedSyncRun.status === 'partial' ||
+                displayedSyncRun.status === 'failed') && (
                 <p className="feedback-message" role="alert">
                   {syncFailureMessage(
-                    syncState.syncRun,
+                    displayedSyncRun,
                     syncState.connectionStatus,
                   )}
+                </p>
+              )}
+              {displayedSyncRun.status === 'cancelled' && (
+                <p className="sync-muted" role="status">
+                  Completed work was preserved. Start another sync when you’re
+                  ready to continue.
+                </p>
+              )}
+              {displayedSyncRun.status === 'running' && (
+                <button
+                  className="button button--secondary sync-cancel-button"
+                  disabled={
+                    canceling || displayedSyncRun.cancel_requested
+                  }
+                  onClick={() => void cancelSync()}
+                  type="button"
+                >
+                  {displayedSyncRun.cancel_requested
+                    ? 'Cancellation requested…'
+                    : canceling
+                      ? 'Requesting cancellation…'
+                      : 'Cancel sync'}
+                </button>
+              )}
+              {syncError && (
+                <p className="feedback-message" role="alert">
+                  {syncError}
                 </p>
               )}
             </div>
@@ -453,7 +649,7 @@ export default function GmailSyncPanel({
 
           {syncState.connectionStatus === 'connected' && (
             <>
-              {syncState.syncRun === null && (
+              {displayedSyncRun === null && (
                 <p className="sync-muted">No Gmail sync has run yet.</p>
               )}
               {syncError && (
@@ -524,6 +720,7 @@ export default function GmailSyncPanel({
                     className="button button--primary"
                     disabled={
                       syncing ||
+                      activeSync ||
                       !validLookback ||
                       (extendedLookback && !confirmExtendedLookback)
                     }

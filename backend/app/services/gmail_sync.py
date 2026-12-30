@@ -5,7 +5,7 @@ import time
 from typing import TypeVar
 import uuid
 
-from sqlalchemy import select, update
+from sqlalchemy import false, select, update
 from sqlalchemy.dialects.postgresql import insert as postgresql_insert
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.orm import Session, sessionmaker
@@ -35,6 +35,7 @@ DEFAULT_LOOKBACK_MONTHS = 6
 MAX_LOOKBACK_MONTHS = 24
 _MAX_RETRY_ATTEMPTS = 3
 _SYNC_STALE_AFTER = timedelta(minutes=60)
+_SYNC_WINDOW = timedelta(days=7)
 _T = TypeVar("_T")
 
 
@@ -42,6 +43,10 @@ class GmailSyncError(RuntimeError):
     def __init__(self, code: str) -> None:
         super().__init__(code)
         self.code = code
+
+
+class _SyncCancelled(Exception):
+    pass
 
 
 def _subtract_months(value: datetime, months: int) -> datetime:
@@ -72,6 +77,45 @@ def _gmail_candidate_search_query(start_at: datetime, end_at: datetime) -> str:
     ]
     date_query = _gmail_search_query(start_at, end_at)
     return f"{date_query} {{{' '.join(search_terms)}}}"
+
+
+def _date_windows(
+    start_at: datetime,
+    end_at: datetime,
+) -> Sequence[tuple[datetime, datetime]]:
+    windows: list[tuple[datetime, datetime]] = []
+    window_start = start_at
+    while window_start < end_at:
+        window_end = min(window_start + _SYNC_WINDOW, end_at)
+        windows.append((window_start, window_end))
+        window_start = window_end
+    return windows
+
+
+def request_sync_cancellation(
+    session_factory: sessionmaker[Session],
+    user_id: uuid.UUID,
+) -> dict[str, object]:
+    with session_factory.begin() as db:
+        account = db.scalar(
+            select(OAuthAccount).where(OAuthAccount.user_id == user_id)
+        )
+        if account is None:
+            raise GmailSyncError("google_account_not_found")
+        run = db.scalar(
+            select(SyncRun).where(SyncRun.oauth_account_id == account.id)
+        )
+        if run is None:
+            raise GmailSyncError("sync_not_running")
+        if run.status == "cancelled" and run.cancel_requested:
+            return run.to_public_dict()
+        if run.status != "running":
+            raise GmailSyncError("sync_not_running")
+
+        run.cancel_requested = True
+        run.last_progress_at = datetime.now(UTC)
+        db.flush()
+        return run.to_public_dict()
 
 
 class GmailSyncService:
@@ -134,78 +178,118 @@ class GmailSyncService:
                 [error.code],
             )
 
-        adapter = GmailAdapter(credentials)
-        query = _gmail_search_query(start_at, end_at)
-        page_token: str | None = None
-        seen_page_tokens: set[str] = set()
         pages_processed = 0
         failed_page = False
         error_categories: list[str] = []
-
-        while True:
-            try:
-                page = self._with_retries(
-                    lambda: adapter.list_messages(query, page_token)
+        try:
+            adapter = GmailAdapter(credentials)
+            for window_start, window_end in _date_windows(start_at, end_at):
+                self._set_window(
+                    oauth_account_id,
+                    run_generation,
+                    "metadata",
+                    window_start,
+                    window_end,
                 )
-            except GmailAPIError as error:
-                error_categories.append(error.code)
-                failed_page = True
-                break
+                page_token: str | None = None
+                seen_page_tokens: set[str] = set()
 
-            page_emails: list[tuple[str, datetime]] = []
-            skipped = 0
-            failed = 0
-            for message_id in page.message_ids:
-                try:
-                    metadata = self._with_retries(
-                        lambda message_id=message_id: adapter.get_message_metadata(
-                            message_id
-                        )
+                while True:
+                    self._raise_if_cancel_requested(
+                        oauth_account_id,
+                        run_generation,
                     )
-                except GmailAPIError as error:
-                    failed += 1
-                    error_categories.append(error.code)
-                    continue
+                    try:
+                        page = self._with_retries(
+                            lambda: adapter.list_messages(
+                                _gmail_search_query(window_start, window_end),
+                                page_token,
+                            )
+                        )
+                    except GmailAPIError as error:
+                        error_categories.append(error.code)
+                        failed_page = True
+                        break
 
-                received_at = _internal_date_to_datetime(metadata)
-                if not start_at <= received_at < end_at:
-                    skipped += 1
-                    continue
-                page_emails.append((metadata.message_id, received_at))
+                    page_emails: list[tuple[str, datetime]] = []
+                    skipped = 0
+                    failed = 0
+                    for message_id in page.message_ids:
+                        self._raise_if_cancel_requested(
+                            oauth_account_id,
+                            run_generation,
+                        )
+                        try:
+                            metadata = self._with_retries(
+                                lambda message_id=message_id: adapter.get_message_metadata(
+                                    message_id
+                                )
+                            )
+                        except GmailAPIError as error:
+                            failed += 1
+                            error_categories.append(error.code)
+                            continue
 
-            self._commit_page(
-                oauth_account_id,
-                run_generation,
-                page_emails,
-                messages_found=len(page.message_ids),
-                messages_skipped=skipped,
-                messages_failed=failed,
-                error_categories=error_categories,
-            )
-            pages_processed += 1
+                        received_at = _internal_date_to_datetime(metadata)
+                        if not window_start <= received_at < window_end:
+                            skipped += 1
+                            continue
+                        page_emails.append((metadata.message_id, received_at))
 
-            next_page_token = page.next_page_token
-            if next_page_token is None:
-                break
-            if next_page_token in seen_page_tokens:
-                error_categories.append("gmail_pagination_repeated")
-                failed_page = True
-                break
-            seen_page_tokens.add(next_page_token)
-            page_token = next_page_token
+                    self._commit_page(
+                        oauth_account_id,
+                        run_generation,
+                        page_emails,
+                        messages_found=len(page.message_ids),
+                        messages_skipped=skipped,
+                        messages_failed=failed,
+                        error_categories=error_categories,
+                    )
+                    pages_processed += 1
 
-        if self._classifier is not None:
-            failed_page = (
-                self._classify_candidate_messages(
-                    adapter,
-                    user_id,
+                    next_page_token = page.next_page_token
+                    if next_page_token is None:
+                        break
+                    if next_page_token in seen_page_tokens:
+                        error_categories.append("gmail_pagination_repeated")
+                        failed_page = True
+                        break
+                    seen_page_tokens.add(next_page_token)
+                    page_token = next_page_token
+
+                if failed_page:
+                    break
+                self._complete_window(
+                    oauth_account_id,
+                    run_generation,
+                    "metadata",
+                    window_end,
+                )
+
+            if self._classifier is not None:
+                self._begin_classification(
                     oauth_account_id,
                     run_generation,
                     start_at,
-                    end_at,
-                    error_categories,
                 )
-                or failed_page
+                failed_page = (
+                    self._classify_candidate_messages(
+                        adapter,
+                        user_id,
+                        oauth_account_id,
+                        run_generation,
+                        start_at,
+                        end_at,
+                        error_categories,
+                    )
+                    or failed_page
+                )
+        except _SyncCancelled:
+            return self._finish_run(
+                oauth_account_id,
+                run_generation,
+                "cancelled",
+                error_categories,
             )
 
         if failed_page or error_categories:
@@ -237,90 +321,130 @@ class GmailSyncService:
             classifier,
             require_human_review=True,
         )
-        query = _gmail_candidate_search_query(start_at, end_at)
-        page_token: str | None = None
-        seen_page_tokens: set[str] = set()
-        seen_message_ids: set[str] = set()
-        failed_page = False
+        for window_start, window_end in _date_windows(start_at, end_at):
+            self._set_window(
+                oauth_account_id,
+                run_generation,
+                "classification",
+                window_start,
+                window_end,
+            )
+            query = _gmail_candidate_search_query(window_start, window_end)
+            page_token: str | None = None
+            seen_page_tokens: set[str] = set()
+            seen_message_ids: set[str] = set()
 
-        while True:
-            try:
-                page = self._with_retries(
-                    lambda: adapter.list_messages(query, page_token)
-                )
-            except GmailAPIError as error:
-                error_categories.append(error.code)
-                return True
-
-            for message_id in page.message_ids:
-                if message_id in seen_message_ids:
-                    continue
-                seen_message_ids.add(message_id)
-                email_id = self._unclassified_email_id(
-                    oauth_account_id,
-                    message_id,
-                )
-                if email_id is None:
-                    continue
-
+            while True:
+                self._raise_if_cancel_requested(oauth_account_id, run_generation)
                 try:
-                    content = self._with_retries(
-                        lambda message_id=message_id: adapter.get_message_content(
-                            message_id
-                        )
+                    page = self._with_retries(
+                        lambda: adapter.list_messages(query, page_token)
                     )
                 except GmailAPIError as error:
                     error_categories.append(error.code)
-                    continue
-                if not message_may_be_recruiting(content.classification_text):
-                    continue
+                    return True
 
-                try:
-                    classification_service.classify_email(
-                        user_id,
-                        email_id,
-                        content.classification_text,
-                        write_guard=lambda db: self._touch_run_progress(
-                            db,
-                            oauth_account_id,
-                            run_generation,
-                        ),
+                for message_id in page.message_ids:
+                    self._raise_if_cancel_requested(
+                        oauth_account_id,
+                        run_generation,
                     )
-                except ClassificationWorkflowError as error:
-                    error_categories.append(error.code)
-                    if error.code in {
-                        "classification_provider_unavailable",
-                        "mlx_dependency_missing",
-                        "mlx_inference_failed",
-                        "mlx_model_load_failed",
-                        "sync_run_not_active",
-                    }:
-                        failed_page = True
-                        break
+                    if message_id in seen_message_ids:
+                        continue
+                    seen_message_ids.add(message_id)
+                    email_id = self._unclassified_email_id(
+                        oauth_account_id,
+                        message_id,
+                    )
+                    if email_id is None:
+                        continue
 
-            if failed_page:
-                return True
-            next_page_token = page.next_page_token
-            if next_page_token is None:
-                return False
-            if next_page_token in seen_page_tokens:
-                error_categories.append("gmail_pagination_repeated")
-                return True
-            seen_page_tokens.add(next_page_token)
-            page_token = next_page_token
+                    try:
+                        content = self._with_retries(
+                            lambda message_id=message_id: adapter.get_message_content(
+                                message_id
+                            )
+                        )
+                    except GmailAPIError as error:
+                        error_categories.append(error.code)
+                        continue
+                    if not message_may_be_recruiting(content.classification_text):
+                        continue
+
+                    try:
+                        classification_service.classify_email(
+                            user_id,
+                            email_id,
+                            content.classification_text,
+                            write_guard=lambda db: self._touch_run_progress(
+                                db,
+                                oauth_account_id,
+                                run_generation,
+                            ),
+                        )
+                    except ClassificationWorkflowError as error:
+                        error_categories.append(error.code)
+                        if error.code in {
+                            "classification_provider_unavailable",
+                            "mlx_dependency_missing",
+                            "mlx_inference_failed",
+                            "mlx_model_load_failed",
+                            "sync_run_not_active",
+                        }:
+                            return True
+
+                self._touch_run_progress(
+                    None,
+                    oauth_account_id,
+                    run_generation,
+                )
+                next_page_token = page.next_page_token
+                if next_page_token is None:
+                    break
+                if next_page_token in seen_page_tokens:
+                    error_categories.append("gmail_pagination_repeated")
+                    return True
+                seen_page_tokens.add(next_page_token)
+                page_token = next_page_token
+
+            self._complete_window(
+                oauth_account_id,
+                run_generation,
+                "classification",
+                window_end,
+            )
+
+        return False
 
     def _touch_run_progress(
         self,
-        db: Session,
+        db: Session | None,
         oauth_account_id: uuid.UUID,
         run_generation: int,
     ) -> None:
+        if db is None:
+            with self._session_factory.begin() as progress_db:
+                self._touch_run_progress(
+                    progress_db,
+                    oauth_account_id,
+                    run_generation,
+                )
+            return
         if not self._advance_run_progress(
             db,
             oauth_account_id,
             run_generation,
             self._utc_now(),
         ):
+            run = db.scalar(
+                select(SyncRun).where(
+                    SyncRun.oauth_account_id == oauth_account_id,
+                    SyncRun.run_generation == run_generation,
+                    SyncRun.status == "running",
+                )
+            )
+            if run is not None and run.cancel_requested:
+                raise _SyncCancelled()
             raise ClassificationWorkflowError("sync_run_not_active")
 
     @staticmethod
@@ -336,6 +460,7 @@ class GmailSyncService:
                 SyncRun.oauth_account_id == oauth_account_id,
                 SyncRun.run_generation == run_generation,
                 SyncRun.status == "running",
+                SyncRun.cancel_requested.is_(False),
             )
             .values(last_progress_at=progress_at)
         )
@@ -378,6 +503,139 @@ class GmailSyncService:
             raise GmailSyncError("sync_clock_timezone_required")
         return now.astimezone(UTC)
 
+    def _raise_if_cancel_requested(
+        self,
+        oauth_account_id: uuid.UUID,
+        run_generation: int,
+    ) -> None:
+        with self._session_factory() as db:
+            run = db.scalar(
+                select(SyncRun).where(
+                    SyncRun.oauth_account_id == oauth_account_id,
+                    SyncRun.run_generation == run_generation,
+                    SyncRun.status == "running",
+                )
+            )
+            if run is None:
+                raise GmailSyncError("sync_run_not_active")
+            if run.cancel_requested:
+                raise _SyncCancelled()
+
+    def _set_window(
+        self,
+        oauth_account_id: uuid.UUID,
+        run_generation: int,
+        phase: str,
+        window_start: datetime,
+        window_end: datetime,
+    ) -> None:
+        with self._session_factory.begin() as db:
+            result = db.execute(
+                update(SyncRun)
+                .where(
+                    SyncRun.oauth_account_id == oauth_account_id,
+                    SyncRun.run_generation == run_generation,
+                    SyncRun.status == "running",
+                    SyncRun.cancel_requested.is_(False),
+                )
+                .values(
+                    phase=phase,
+                    current_window_start_at=window_start,
+                    current_window_end_at=window_end,
+                    last_progress_at=self._utc_now(),
+                )
+            )
+            if result.rowcount != 1:
+                self._raise_cancel_or_inactive(
+                    db,
+                    oauth_account_id,
+                    run_generation,
+                )
+
+    def _begin_classification(
+        self,
+        oauth_account_id: uuid.UUID,
+        run_generation: int,
+        start_at: datetime,
+    ) -> None:
+        with self._session_factory.begin() as db:
+            result = db.execute(
+                update(SyncRun)
+                .where(
+                    SyncRun.oauth_account_id == oauth_account_id,
+                    SyncRun.run_generation == run_generation,
+                    SyncRun.status == "running",
+                    SyncRun.cancel_requested.is_(False),
+                )
+                .values(
+                    phase="classification",
+                    classification_covered_through_at=start_at,
+                    current_window_start_at=None,
+                    current_window_end_at=None,
+                    last_progress_at=self._utc_now(),
+                )
+            )
+            if result.rowcount != 1:
+                self._raise_cancel_or_inactive(
+                    db,
+                    oauth_account_id,
+                    run_generation,
+                )
+
+    def _complete_window(
+        self,
+        oauth_account_id: uuid.UUID,
+        run_generation: int,
+        phase: str,
+        window_end: datetime,
+    ) -> None:
+        coverage_field = (
+            SyncRun.metadata_covered_through_at
+            if phase == "metadata"
+            else SyncRun.classification_covered_through_at
+        )
+        with self._session_factory.begin() as db:
+            result = db.execute(
+                update(SyncRun)
+                .where(
+                    SyncRun.oauth_account_id == oauth_account_id,
+                    SyncRun.run_generation == run_generation,
+                    SyncRun.status == "running",
+                    SyncRun.cancel_requested.is_(False),
+                )
+                .values(
+                    {
+                        coverage_field.key: window_end,
+                        "current_window_start_at": None,
+                        "current_window_end_at": None,
+                        "last_progress_at": self._utc_now(),
+                    }
+                )
+            )
+            if result.rowcount != 1:
+                self._raise_cancel_or_inactive(
+                    db,
+                    oauth_account_id,
+                    run_generation,
+                )
+
+    @staticmethod
+    def _raise_cancel_or_inactive(
+        db: Session,
+        oauth_account_id: uuid.UUID,
+        run_generation: int,
+    ) -> None:
+        run = db.scalar(
+            select(SyncRun).where(
+                SyncRun.oauth_account_id == oauth_account_id,
+                SyncRun.run_generation == run_generation,
+                SyncRun.status == "running",
+            )
+        )
+        if run is not None and run.cancel_requested:
+            raise _SyncCancelled()
+        raise GmailSyncError("sync_run_not_active")
+
     def _start_run(
         self,
         user_id: uuid.UUID,
@@ -418,6 +676,12 @@ class GmailSyncService:
                     "status": "running",
                     "started_at": end_at,
                     "last_progress_at": end_at,
+                    "phase": "metadata",
+                    "metadata_covered_through_at": start_at,
+                    "classification_covered_through_at": None,
+                    "current_window_start_at": None,
+                    "current_window_end_at": None,
+                    "cancel_requested": False,
                     "run_generation": 1,
                     "error_categories": [],
                 }
@@ -452,6 +716,12 @@ class GmailSyncService:
                     status="running",
                     started_at=end_at,
                     last_progress_at=end_at,
+                    phase="metadata",
+                    metadata_covered_through_at=start_at,
+                    classification_covered_through_at=None,
+                    current_window_start_at=None,
+                    current_window_end_at=None,
+                    cancel_requested=False,
                     run_generation=next_generation,
                     finished_at=None,
                     pages_processed=0,
@@ -493,7 +763,11 @@ class GmailSyncService:
                 run_generation,
                 progress_at,
             ):
-                raise GmailSyncError("sync_run_not_active")
+                self._raise_cancel_or_inactive(
+                    db,
+                    oauth_account_id,
+                    run_generation,
+                )
             run = db.scalar(
                 select(SyncRun)
                 .where(
@@ -582,6 +856,8 @@ class GmailSyncService:
             )
             if run is None:
                 raise GmailSyncError("sync_run_not_active")
+            if run.cancel_requested:
+                status = "cancelled"
             updated_error_categories = list(
                 dict.fromkeys([*run.error_categories, *error_categories])
             )
@@ -594,12 +870,19 @@ class GmailSyncService:
                 )
                 .values(
                     status=status,
+                    phase="completed" if status == "completed" else run.phase,
+                    current_window_start_at=None if status != "cancelled" else run.current_window_start_at,
+                    current_window_end_at=None if status != "cancelled" else run.current_window_end_at,
                     finished_at=finished_at,
                     error_categories=updated_error_categories,
                 )
             )
             if result.rowcount != 1:
-                raise GmailSyncError("sync_run_not_active")
+                self._raise_cancel_or_inactive(
+                    db,
+                    oauth_account_id,
+                    run_generation,
+                )
             run.status = status
             run.finished_at = finished_at
             run.error_categories = updated_error_categories
