@@ -61,11 +61,11 @@ Phase 2 uses a backend web-server OAuth flow. Before connecting a mailbox:
 
 1. Create or select a Google Cloud project and enable the Gmail API.
 2. In Google Auth Platform, set up the app branding/contact information, choose the **External** audience, keep the app in **Testing**, and add your Google account as a test user.
-3. Configure the requested scopes as `openid`, `email`, and `https://www.googleapis.com/auth/gmail.readonly`. Do not add Gmail write scopes.
-4. Create an OAuth client with type **Web application** and register this exact local redirect URI: `http://localhost:5000/api/auth/google/callback`.
+3. Configure the requested scopes as `openid`, `https://www.googleapis.com/auth/userinfo.email`, and `https://www.googleapis.com/auth/gmail.readonly`. Do not add Gmail write scopes.
+4. Create an OAuth client with type **Web application** and register this exact local redirect URI: `http://127.0.0.1:5000/api/auth/google/callback`.
 5. Copy [.env.example](./.env.example) to `.env` in the repository root and fill in the OAuth client ID and secret locally. Do not commit `.env` or put these values in `VITE_*` variables.
 
-`FRONTEND_URL` is the frontend origin used after the backend OAuth callback. Its local default is `http://localhost:5173`; the callback redirects there with `google_oauth=connected` or a sanitized error reason.
+`FRONTEND_URL` is the frontend origin used after the backend OAuth callback. Its local default is `http://127.0.0.1:5173`; the callback redirects there with `google_oauth=connected` or a sanitized error reason. Use `127.0.0.1` consistently for the frontend and OAuth flow so the browser session cookie is sent to the callback.
 
 The Gmail read-only scope is classified by Google as restricted. External production use may require OAuth verification and a security assessment depending on the data handling. The local Testing setup is for development only; revisit Google's current policies before sharing or publishing the application.
 
@@ -98,10 +98,15 @@ python -m pip install -r requirements.txt
 set -a
 source ../.env
 set +a
-python -m flask --app app run --debug
+python -m alembic upgrade head
+OAUTHLIB_INSECURE_TRANSPORT=1 python -m flask --app app run --debug
 ```
 
-The backend listens on `http://127.0.0.1:5000`. Check `http://127.0.0.1:5000/api/health`; a healthy process returns `{"status":"ok"}`.
+The `OAUTHLIB_INSECURE_TRANSPORT=1` override is only for local OAuth over the
+loopback HTTP URLs above. Do not set it in production; deployments must use
+HTTPS. The backend listens on `http://127.0.0.1:5000`. Check
+`http://127.0.0.1:5000/api/health`; a healthy process returns
+`{"status":"ok"}`.
 
 ### Start the frontend
 
@@ -113,7 +118,7 @@ npm install
 npm run dev
 ```
 
-Open the local URL printed by Vite. Its `/api` development proxy forwards requests to the Flask server, so the frontend health indicator exercises the backend without separate CORS configuration.
+Open `http://127.0.0.1:5173`. Its `/api` development proxy forwards requests to the Flask server, so the frontend health indicator exercises the backend without separate CORS configuration.
 
 ### Database configuration
 

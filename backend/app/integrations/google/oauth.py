@@ -1,4 +1,6 @@
 import hmac
+import logging
+import re
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
@@ -12,10 +14,12 @@ from requests.exceptions import RequestException
 
 from app.integrations.google.validation import is_valid_email_address
 
-
+GMAIL_EMAIL_SCOPE = "https://www.googleapis.com/auth/userinfo.email"
 GMAIL_READONLY_SCOPE = "https://www.googleapis.com/auth/gmail.readonly"
-OAUTH_SCOPES = ("openid", "email", GMAIL_READONLY_SCOPE)
+OAUTH_SCOPES = ("openid", GMAIL_EMAIL_SCOPE, GMAIL_READONLY_SCOPE)
 GOOGLE_TOKEN_URI = "https://oauth2.googleapis.com/token"
+_SAFE_PROVIDER_ERROR_CODE = re.compile(r"[A-Za-z0-9_.-]{1,64}\Z")
+_logger = logging.getLogger(__name__)
 
 
 class GoogleOAuthError(RuntimeError):
@@ -157,7 +161,25 @@ def complete_google_authorization(
     try:
         flow.fetch_token(authorization_response=authorization_response)
         credentials = flow.credentials
-    except (GoogleAuthError, OAuth2Error, RequestException, ValueError) as error:
+    except OAuth2Error as error:
+        provider_error = error.error
+        safe_error = (
+            provider_error
+            if isinstance(provider_error, str)
+            and _SAFE_PROVIDER_ERROR_CODE.fullmatch(provider_error)
+            else "provider_error"
+        )
+        _logger.warning(
+            "Google OAuth token exchange rejected (%s; %s).",
+            safe_error,
+            type(error).__name__,
+        )
+        raise GoogleOAuthError("authorization_exchange_failed") from error
+    except (GoogleAuthError, RequestException, ValueError) as error:
+        _logger.warning(
+            "Google OAuth token exchange failed (%s).",
+            type(error).__name__,
+        )
         raise GoogleOAuthError("authorization_exchange_failed") from error
 
     access_token = credentials.token

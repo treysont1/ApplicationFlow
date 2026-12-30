@@ -10,6 +10,7 @@ from cryptography.fernet import Fernet
 from flask import Flask
 from flask.testing import FlaskClient
 from sqlalchemy import create_engine, select
+from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session, sessionmaker
 
 from app import Config, create_app
@@ -38,8 +39,8 @@ def oauth_client(
         SECRET_KEY="test-flask-secret",
         GOOGLE_CLIENT_ID="test-client-id",
         GOOGLE_CLIENT_SECRET="test-client-secret",
-        GOOGLE_REDIRECT_URI="http://localhost:5000/api/auth/google/callback",
-        FRONTEND_URL="http://localhost:5173",
+        GOOGLE_REDIRECT_URI="http://127.0.0.1:5000/api/auth/google/callback",
+        FRONTEND_URL="http://127.0.0.1:5173",
         GOOGLE_TOKEN_ENCRYPTION_KEY=Fernet.generate_key().decode("ascii"),
     )
     app.extensions["db_session_factory"] = session_factory
@@ -233,7 +234,7 @@ def test_callback_saves_connection_without_returning_tokens(
 
     assert response.status_code == 302
     assert response.headers["Location"] == (
-        "http://localhost:5173/?google_oauth=connected"
+        "http://127.0.0.1:5173/?google_oauth=connected"
     )
     assert response.headers["Referrer-Policy"] == "no-referrer"
     assert response.headers["Cache-Control"] == "no-store"
@@ -282,6 +283,41 @@ def test_callback_does_not_save_connection_when_gmail_profile_lookup_fails(
     assert parse_qs(urlparse(response.headers["Location"]).query)["reason"] == [
         "gmail_permission_denied"
     ]
+
+
+def test_callback_logs_database_error_metadata_without_sensitive_details(
+    oauth_client: tuple[FlaskClient, Flask, sessionmaker[Session]],
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    client, _, _ = oauth_client
+    monkeypatch.setattr(
+        "app.api.auth.complete_google_authorization",
+        lambda *args: _grant(),
+    )
+
+    def fail_persistence(*args: object, **kwargs: object) -> None:
+        raise SQLAlchemyError("sensitive SQL parameters")
+
+    monkeypatch.setattr("app.api.auth.save_google_connection", fail_persistence)
+    with client.session_transaction() as browser_session:
+        browser_session["google_oauth_transaction"] = {
+            "state": "valid-state",
+            "nonce": "valid-nonce",
+            "code_verifier": "code-verifier",
+            "created_at": int(time.time()),
+            "user_id": None,
+        }
+
+    response = client.get(
+        "/api/auth/google/callback?state=valid-state&code=authorization-code"
+    )
+
+    assert parse_qs(urlparse(response.headers["Location"]).query)["reason"] == [
+        "database_unavailable"
+    ]
+    assert "exception_type=SQLAlchemyError" in caplog.text
+    assert "sensitive SQL parameters" not in caplog.text
 
 
 def test_callback_cannot_replace_the_session_identity(

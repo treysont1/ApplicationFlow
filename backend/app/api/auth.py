@@ -228,8 +228,19 @@ def google_callback() -> Response:
     except RuntimeError:
         current_app.logger.error("Google OAuth configuration or token protection failed.")
         return _frontend_redirect("error", "oauth_configuration_invalid")
-    except SQLAlchemyError:
-        current_app.logger.error("Google OAuth account persistence failed.")
+    except SQLAlchemyError as error:
+        original_error = getattr(error, "orig", None)
+        sqlite_error_code = getattr(original_error, "sqlite_errorcode", None)
+        sqlite_error_name = getattr(original_error, "sqlite_errorname", None)
+        current_app.logger.error(
+            "Google OAuth account persistence failed "
+            "(exception_type=%s, driver_exception_type=%s, "
+            "sqlite_error_code=%s, sqlite_error_name=%s).",
+            type(error).__name__,
+            type(original_error).__name__ if original_error is not None else "unavailable",
+            sqlite_error_code if isinstance(sqlite_error_code, int) else "unavailable",
+            sqlite_error_name if isinstance(sqlite_error_name, str) else "unavailable",
+        )
         return _frontend_redirect("error", "database_unavailable")
 
     session.clear()
