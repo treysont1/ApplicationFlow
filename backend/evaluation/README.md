@@ -22,11 +22,18 @@ Format the sender, subject, and body as the classifier input. Compare parsed mod
 
 For a pre-filter, report recall over all `must_include` cases and how many `may_include`/`exclude` examples it passes through. Favor recall: a false positive costs another local inference, while a false negative can hide an application entirely.
 
-The initial local keyword prefilter is implemented in `app/domain/message_prefilter.py`. It is intentionally recall-oriented and currently evaluated only against these synthetic corpora; it is not yet connected to Gmail synchronization. Do not treat a non-match as proof that an email is unrelated.
+The local keyword prefilter in `app/domain/message_prefilter.py` runs during Gmail synchronization before classification. It is intentionally recall-oriented and evaluated only against synthetic corpora; do not treat a non-match as proof that an email is unrelated.
 
 On the current 86 synthetic cases, it passed all 65 `must_include` cases, all 15 `may_include` cases, and none of the 6 `exclude` cases (80 candidates total). This smoke-test result does not guarantee production recall.
 
 These are small smoke-test corpora, not statistically representative benchmarks. Before a future prompt/model iteration, create a new holdout that has not been inspected; after its results are reviewed, it is exposed and must not be reused as an independent test. Do not use these corpora alone to change the approved confidence threshold. Keep real email out of them.
+
+Classification assessment also checks recruiting message text for multiple
+distinct season/year references. When found, it routes the result to review with
+`conflicting_internship_periods` even if the model selected one period with high
+confidence. The model's extraction is retained unchanged for reviewer context.
+This is intentionally conservative; separate positions or quoted history can
+also trigger review.
 
 ## Benchmarking with MLX-LM
 
@@ -52,22 +59,36 @@ HF_HUB_DISABLE_TELEMETRY=1 .venv-mlx/bin/python -m evaluation.benchmark_mlx
 
 The report includes structured-output validity, field and event-type accuracy, field-based decision accuracy, false auto-accept counts, review-reason matches, latency, prompt-prefill and generation throughput, peak memory, and category breakdowns. It also records prompt, email-payload, body, and output token counts per case and in the summary. Decision accuracy uses field completeness and ignores model-reported confidence because the corpus has no confidence labels. A false auto-accept is an output that passes the configured confidence threshold and field-completeness checks but has any field different from the gold result. Invalid output is counted as incorrect for all fields and decisions.
 
-Production uses the full prompt, serial single-message inference, no body reduction, and a cached copy of the static system-prompt prefix. The default `--prompt-variant full`, `--batch-size 1`, no prompt cache, and no body reduction provide an uncached baseline with the same logical prompt. The following options are evaluation-only and do not change production behavior:
+Production uses the compact prompt, serial single-message inference, a cached
+system-prompt prefix, conservative trailing-quote removal, and a 512-token
+message-body cap that preserves sender and subject. Generation is capped at 128
+tokens and stops after the top-level JSON object closes. The prompt requests a
+single minified JSON object without Markdown fences; malformed JSON and
+non-whitespace trailing content in the chunk that completes the object are
+rejected. Benchmark defaults use the full prompt without a cache or body
+reduction to provide a reference run.
 
-- `--prompt-variant compact` uses a shorter system prompt.
-- `--prompt-cache` enables the same exact-prefix cache used in production, supplying an independent copy to each inference.
-- `--batch-size N` uses MLX-LM `batch_generate` for separate prompts in batches of N. Batch case latency is the batch wall time divided by its case count, not an individual latency measurement.
-- `--quote-aware-body` removes a trailing quoted section only when the entire suffix is clearly marked with `>` quote lines or an `On ... wrote:` line. Bottom-posted and uncertain threads are retained.
-- `--body-max-tokens N` caps the resulting body to its first N tokenizer tokens while preserving sender and subject.
+- `--prompt-variant compact`, `--prompt-cache`, `--quote-aware-body`, and
+  `--body-max-tokens 512` select the corresponding production settings.
+- `--batch-size N` uses MLX-LM `batch_generate` for separate prompts in batches
+  of N. Batching is evaluation-only; batch case latency is the batch wall time
+  divided by its case count, not an individual latency measurement.
+- `--max-tokens N` changes the default 128-token generation cap for experiments.
 
-Trimming can discard useful context; compare validity and extraction quality, not only token count and latency. The quote-aware mode is deliberately conservative and is not a production email-thread parser.
+Quote removal only strips a trailing suffix wholly marked by `>` lines or an
+`On ... wrote:` line. Bottom-posted and uncertain threads are retained. A body
+cap or conservative quote removal can discard useful context; compare validity
+and extraction quality, not only token count and latency.
 
-For example, compare the default 4B model with a shorter prompt and a bounded body:
+For example, run the 8B production profile on the exposed synthetic set:
 
 ```bash
 HF_HUB_OFFLINE=1 HF_HUB_DISABLE_TELEMETRY=1 TRANSFORMERS_OFFLINE=1 \
   .venv-mlx/bin/python -m evaluation.benchmark_mlx \
-  --prompt-variant compact --body-max-tokens 512
+  --model mlx-community/Qwen3-8B-4bit \
+  --dataset evaluation/classification_cases_holdout_v3_exposed.jsonl \
+  --prompt-variant compact --prompt-cache --quote-aware-body \
+  --body-max-tokens 512
 ```
 
 Compare independent prompts with native batch generation and the full prompt:
@@ -97,7 +118,10 @@ HF_HUB_OFFLINE=1 HF_HUB_DISABLE_TELEMETRY=1 TRANSFORMERS_OFFLINE=1 \
   --quote-aware-body
 ```
 
-Reports include logical prompt tokens and actually processed prompt tokens, estimated prompt-prefill and generation durations, peak memory, and the prompt-cache setup cost. All metrics are aggregate or synthetic-case results; no email content is recorded.
+Reports include logical prompt tokens and actually processed prompt tokens,
+estimated prompt-prefill and generation durations, peak memory, and prompt-cache
+setup cost. All metrics are aggregate or synthetic-case results; no email
+content is recorded.
 
 ### Recorded prefix-cache comparison
 

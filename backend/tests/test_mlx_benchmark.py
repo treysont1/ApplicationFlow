@@ -1,15 +1,19 @@
 import json
 from pathlib import Path
 
+import pytest
+
 from evaluation.benchmark_mlx import (
     COMPACT_SYSTEM_PROMPT,
     _build_prompt,
     _load_cases,
     _prepare_message,
+    resolve_model_revision,
     _summarize,
     parse_model_output,
     score_case,
 )
+from app.integrations.mlx import MLX_MODEL_ID, MLX_MODEL_REVISION
 
 
 class FakeTokenizer:
@@ -40,8 +44,30 @@ def test_benchmark_loads_the_selected_dataset(tmp_path: Path) -> None:
     assert _load_cases(dataset_path) == [case]
 
 
+def test_benchmark_uses_the_pinned_revision_for_the_selected_model() -> None:
+    assert resolve_model_revision(MLX_MODEL_ID, None) == MLX_MODEL_REVISION
+    assert resolve_model_revision("custom/model", "revision-id") == "revision-id"
+
+    with pytest.raises(ValueError, match="Specify --revision"):
+        resolve_model_revision("custom/model", None)
+
+
 def test_parse_model_output_rejects_non_json_wrappers() -> None:
     result, error = parse_model_output('```json\n{"confidence": 0.9}\n```')
+
+    assert result is None
+    assert error is not None
+    assert error.startswith("invalid_json:")
+
+
+def test_parse_model_output_rejects_trailing_content() -> None:
+    output = (
+        '{"is_recruiting_related":false,"company":null,"role":null,'
+        '"internship_period":null,"event_type":null,"interview_round":null,'
+        '"confidence":0.9} trailing text'
+    )
+
+    result, error = parse_model_output(output)
 
     assert result is None
     assert error is not None
@@ -83,7 +109,8 @@ def test_body_token_limit_trims_only_the_body_and_preserves_original() -> None:
     assert was_truncated
     assert trimmed["sender"] == message["sender"]
     assert trimmed["subject"] == message["subject"]
-    assert trimmed["body"] == "latest update older\n[older quoted history truncated]"
+    assert trimmed["body"] == "latest update older"
+    assert len(tokenizer.encode(trimmed["body"], add_special_tokens=False)) == 3
     assert message["body"] == "latest update older quoted details should be omitted"
 
 
@@ -235,3 +262,43 @@ def test_incorrect_high_confidence_prediction_is_counted_as_false_auto_accept() 
 
     assert result["would_auto_accept"]
     assert result["false_auto_accept"]
+
+
+def test_conflicting_period_prediction_requires_review_not_auto_accept() -> None:
+    case = {
+        "id": "conflicting_periods",
+        "category": "ambiguous",
+        "message": {
+            "sender": "Recruiting",
+            "subject": "Assessment invitation",
+            "body": (
+                "Your profile lists Summer 2030, but this invitation is for "
+                "Fall 2030."
+            ),
+        },
+        "expected_decision": "review",
+        "expected_review_reasons": ["conflicting_internship_periods"],
+        "expected": {
+            "is_recruiting_related": True,
+            "company": "Example Robotics",
+            "role": "Software Engineering Intern",
+            "internship_period": None,
+            "event_type": "online_assessment",
+            "interview_round": None,
+        },
+    }
+    output = (
+        '{"is_recruiting_related":true,"company":"Example Robotics",'
+        '"role":"Software Engineering Intern","internship_period":"Fall 2030",'
+        '"event_type":"online_assessment","interview_round":null,'
+        '"confidence":0.95}'
+    )
+
+    result = score_case(case, output, 0.1)
+
+    assert result["decision_correct"]
+    assert result["predicted_review_reasons"] == [
+        "conflicting_internship_periods"
+    ]
+    assert not result["would_auto_accept"]
+    assert not result["false_auto_accept"]

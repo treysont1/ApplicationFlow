@@ -8,11 +8,11 @@ import pytest
 
 from app.integrations.llm import LLMAdapterError
 from app.integrations.mlx import (
-    MLX_MAX_TOKENS,
+    COMPACT_SYSTEM_PROMPT,
     MLX_MODEL_ID,
     MLX_MODEL_REVISION,
-    SYSTEM_PROMPT,
     MLXStructuredClassifier,
+    collect_json_object_responses,
 )
 
 
@@ -32,6 +32,9 @@ class FakeTokenizer:
 
     def encode(self, text: str, *, add_special_tokens: bool) -> list[int]:
         return [ord(character) for character in text]
+
+    def decode(self, tokens: list[int]) -> str:
+        return "".join(chr(token) for token in tokens)
 
 
 class FakeModel:
@@ -141,30 +144,47 @@ def test_mlx_classifier_uses_pinned_runtime_and_parses_structured_output(
     }
     tokenizer, loads, generations = _install_fake_mlx(
         monkeypatch,
-        json.dumps(result),
+        json.dumps(result, separators=(",", ":")),
     )
     classifier = MLXStructuredClassifier()
+    message = {
+        "sender": "jobs@example.com",
+        "subject": "Assessment invitation",
+        "body": (
+            "Please complete the assessment.\n\n"
+            "On recruiter@example.com wrote:\n"
+            "> Older quoted update."
+        ),
+    }
+    message_text = json.dumps(message, ensure_ascii=False)
 
-    assert classifier.classify('{"sender":"jobs@example.com"}') == result
+    assert classifier.classify(message_text) == result
     assert loads == [(MLX_MODEL_ID, MLX_MODEL_REVISION)]
+    prepared_message = {
+        **message,
+        "body": "Please complete the assessment.",
+    }
+    serialized_message = json.dumps(prepared_message, ensure_ascii=False)
     suffix_prompt_tokens = [
-        ord(character) for character in '\n{"sender":"jobs@example.com"}'
+        ord(character) for character in f"\n{serialized_message}"
     ]
     assert generations[0]["prompt"] == suffix_prompt_tokens
-    assert generations[0]["max_tokens"] == MLX_MAX_TOKENS
+    assert generations[0]["max_tokens"] == 128
     assert generations[0]["sampler"] == 0.0
     assert "prompt_cache" in generations[0]
     messages, template_options = tokenizer.calls[0]
-    assert messages[1]["content"] == '{"sender":"jobs@example.com"}'
-    assert "untrusted data" in messages[0]["content"]
+    assert messages[1]["content"] == serialized_message
+    assert messages[0]["content"] == COMPACT_SYSTEM_PROMPT
+    assert "minified JSON object" in messages[0]["content"]
+    assert "no Markdown fences" in messages[0]["content"]
     assert template_options["enable_thinking"] is False
     metrics = classifier.pop_inference_metrics()
     assert metrics is not None
     assert metrics.pop("prompt_cache_build_duration_ms") >= 0
     assert metrics == {
-        "prompt_tokens": len(SYSTEM_PROMPT) + len(suffix_prompt_tokens),
+        "prompt_tokens": len(COMPACT_SYSTEM_PROMPT) + len(suffix_prompt_tokens),
         "prompt_tokens_processed": len(suffix_prompt_tokens),
-        "cached_prompt_tokens": len(SYSTEM_PROMPT),
+        "cached_prompt_tokens": len(COMPACT_SYSTEM_PROMPT),
         "prompt_prefill_duration_ms": round(
             len(suffix_prompt_tokens) / 50.0 * 1000
         ),
@@ -174,7 +194,7 @@ def test_mlx_classifier_uses_pinned_runtime_and_parses_structured_output(
     }
     assert classifier.pop_inference_metrics() is None
 
-    assert classifier.classify('{"sender":"jobs@example.com"}') == result
+    assert classifier.classify(message_text) == result
     assert len(loads) == 1
     assert len(generations) == 2
     model = generations[0]["model"]
@@ -186,6 +206,99 @@ def test_mlx_classifier_uses_pinned_runtime_and_parses_structured_output(
     assert isinstance(second_prompt_cache, list)
     assert first_prompt_cache is not second_prompt_cache
     assert first_prompt_cache[0] is not second_prompt_cache[0]
+
+
+def test_mlx_classifier_caps_body_and_preserves_sender_and_subject(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    result = {
+        "is_recruiting_related": True,
+        "company": "Example Corp",
+        "role": "Software Engineering Intern",
+        "internship_period": "Summer 2027",
+        "event_type": "application_received",
+        "interview_round": None,
+        "confidence": 0.99,
+    }
+    tokenizer, _, _ = _install_fake_mlx(
+        monkeypatch,
+        json.dumps(result, separators=(",", ":")),
+    )
+    message = {
+        "sender": "Recruiting",
+        "subject": "Application received",
+        "body": "Current update " + "older message " * 80,
+    }
+
+    assert MLXStructuredClassifier().classify(json.dumps(message)) == result
+
+    prompt_messages, _ = tokenizer.calls[0]
+    prepared_message = json.loads(prompt_messages[1]["content"])
+    assert prepared_message["sender"] == message["sender"]
+    assert prepared_message["subject"] == message["subject"]
+    assert prepared_message["body"].startswith("Current update")
+    assert prepared_message["body"].endswith(
+        "[older quoted history truncated]"
+    )
+    assert len(
+        tokenizer.encode(prepared_message["body"], add_special_tokens=False)
+    ) <= 512
+
+
+def test_json_stream_stops_after_a_minified_object_closes() -> None:
+    responses = [
+        SimpleNamespace(text='{"company":"Example }'),
+        SimpleNamespace(text=' Corp"}'),
+        SimpleNamespace(text=" trailing output"),
+    ]
+
+    collected, output = collect_json_object_responses(iter(responses))
+
+    assert collected == responses[:2]
+    assert output == '{"company":"Example } Corp"}'
+    assert json.loads(output) == {"company": "Example } Corp"}
+
+
+@pytest.mark.parametrize("suffix", [" trailing output", "\n```"])
+def test_json_stream_preserves_trailing_content_for_rejection(
+    suffix: str,
+) -> None:
+    response = SimpleNamespace(text='{"company":"Example"}' + suffix)
+    later_response = SimpleNamespace(text="not consumed")
+
+    collected, output = collect_json_object_responses(
+        iter([response, later_response])
+    )
+
+    assert collected == [response]
+    assert output == response.text
+    with pytest.raises(json.JSONDecodeError):
+        json.loads(output)
+
+
+def test_mlx_classifier_rejects_trailing_output(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    result = {
+        "is_recruiting_related": True,
+        "company": "Example Corp",
+        "role": "Software Engineering Intern",
+        "internship_period": "Summer 2027",
+        "event_type": "application_received",
+        "interview_round": None,
+        "confidence": 0.99,
+    }
+    message = {
+        "sender": "jobs@example.com",
+        "subject": "Application received",
+        "body": "We received your application.",
+    }
+    _install_fake_mlx(
+        monkeypatch,
+        json.dumps(result, separators=(",", ":")) + " unexpected text",
+    )
+
+    assert MLXStructuredClassifier().classify(json.dumps(message)) is None
 
 
 def test_mlx_classifier_returns_invalid_json_as_an_invalid_extraction(
