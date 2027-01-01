@@ -1,6 +1,7 @@
 from collections.abc import Mapping
 from dataclasses import dataclass
 import math
+import re
 
 from app.domain.application_events import (
     EVENT_TYPE_VALUES,
@@ -20,6 +21,12 @@ _FIELD_NAMES = {
     "event_type",
     "interview_round",
 }
+_INTERNSHIP_PERIOD_REFERENCE = re.compile(
+    r"\b(?P<season>spring|summer|fall|autumn|winter)[\s,]+(?P<year>20\d{2})\b",
+    re.IGNORECASE,
+)
+
+
 class ClassificationInputError(ValueError):
     def __init__(self, code: str) -> None:
         super().__init__(code)
@@ -167,6 +174,41 @@ def assess_fields(
 
 def assess_extraction(result: ExtractionResult) -> tuple[str, ...]:
     return assess_fields(result.fields, result.confidence)
+
+
+def assess_extraction_in_context(
+    result: ExtractionResult,
+    message_text: str,
+) -> tuple[str, ...]:
+    return assess_fields_in_context(
+        result.fields,
+        message_text,
+        result.confidence,
+    )
+
+
+def assess_fields_in_context(
+    fields: ClassificationFields,
+    message_text: str,
+    confidence: float | None = None,
+) -> tuple[str, ...]:
+    reasons = list(assess_fields(fields, confidence))
+    if not fields.is_recruiting_related:
+        return tuple(reasons)
+
+    periods = {
+        (
+            "fall" if match.group("season").casefold() == "autumn"
+            else match.group("season").casefold(),
+            match.group("year"),
+        )
+        for match in _INTERNSHIP_PERIOD_REFERENCE.finditer(message_text)
+    }
+    if len(periods) > 1:
+        if "internship_period_missing" in reasons:
+            reasons.remove("internship_period_missing")
+        reasons.append("conflicting_internship_periods")
+    return tuple(reasons)
 
 
 def parse_human_correction(

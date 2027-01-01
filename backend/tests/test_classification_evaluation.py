@@ -2,7 +2,11 @@ import json
 from pathlib import Path
 from typing import Any
 
-from app.domain.classification import assess_extraction, parse_extraction_result
+from app.domain.classification import (
+    assess_extraction,
+    assess_extraction_in_context,
+    parse_extraction_result,
+)
 
 
 _EVALUATION_DIRECTORY = Path(__file__).parents[1] / "evaluation"
@@ -89,3 +93,25 @@ def test_classification_evaluation_sets_match_domain_contract() -> None:
         all_ids.extend(case["id"] for case in cases)
 
     assert len(all_ids) == len(set(all_ids))
+
+
+def test_exposed_conflicting_period_case_matches_contextual_review_rule() -> None:
+    dataset = _EVALUATION_DIRECTORY / "classification_cases_holdout_v3_exposed.jsonl"
+    case = next(
+        item
+        for item in _load_cases(dataset)
+        if item["id"] == "v3_conflicting_periods"
+    )
+    extraction = parse_extraction_result(
+        {
+            **case["expected"],
+            "confidence": 0.99,
+        }
+    )
+
+    assert list(
+        assess_extraction_in_context(
+            extraction,
+            json.dumps(case["message"], ensure_ascii=False),
+        )
+    ) == case["expected_review_reasons"]

@@ -14,6 +14,8 @@ const EVENT_TYPES = [
 const REVIEW_REASON_MESSAGES: Record<string, string> = {
   confidence_below_threshold: 'Confidence is below the review threshold.',
   company_missing: 'Company is missing.',
+  conflicting_internship_periods:
+    'Conflicting internship periods require review.',
   event_type_missing: 'Recruiting event is missing.',
   human_review_required: 'Please confirm the model result.',
   incomplete_correction: 'The correction needs more information.',

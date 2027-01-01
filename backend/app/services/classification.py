@@ -6,7 +6,7 @@ from sqlalchemy.orm import Session, sessionmaker
 
 from app.domain.classification import (
     ClassificationInputError,
-    assess_extraction,
+    assess_extraction_in_context,
     parse_extraction_result,
     parse_human_correction,
 )
@@ -67,7 +67,10 @@ class ClassificationService:
             extraction = None
             review_reasons = ("invalid_extraction",)
         else:
-            review_reasons = assess_extraction(extraction)
+            review_reasons = assess_extraction_in_context(
+                extraction,
+                message_text,
+            )
 
         with self._session_factory.begin() as db:
             if write_guard is not None:

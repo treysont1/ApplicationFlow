@@ -3,6 +3,7 @@ import pytest
 from app.domain.classification import (
     ClassificationInputError,
     assess_extraction,
+    assess_extraction_in_context,
     parse_extraction_result,
     parse_human_correction,
 )
@@ -32,6 +33,54 @@ def test_accepts_complete_recruiting_result_at_fixed_threshold() -> None:
 
     assert assess_extraction(result) == ()
     assert result.confidence == 0.80
+
+
+def test_conflicting_periods_force_review_without_rewriting_model_extraction() -> None:
+    result = parse_extraction_result(
+        _result(internship_period="Fall 2030", confidence=0.95)
+    )
+
+    reasons = assess_extraction_in_context(
+        result,
+        "Your profile lists Summer 2030, but this invitation is for Fall 2030.",
+    )
+
+    assert reasons == ("conflicting_internship_periods",)
+    assert result.fields.internship_period == "Fall 2030"
+
+
+@pytest.mark.parametrize(
+    "message_text",
+    [
+        "We received your application for Summer 2030. Summer 2030 begins soon.",
+        "The profile says Fall 2030, and the email says Autumn 2030.",
+        "Spring 2030 and spring 2030 are the same period.",
+    ],
+)
+def test_repeated_or_equivalent_periods_do_not_trigger_ambiguity_review(
+    message_text: str,
+) -> None:
+    result = parse_extraction_result(_result())
+
+    assert assess_extraction_in_context(result, message_text) == ()
+
+
+def test_conflicting_periods_do_not_change_non_recruiting_decisions() -> None:
+    result = parse_extraction_result(
+        _result(
+            is_recruiting_related=False,
+            company=None,
+            role=None,
+            internship_period=None,
+            event_type=None,
+            interview_round=None,
+        )
+    )
+
+    assert assess_extraction_in_context(
+        result,
+        "The job digest lists Summer 2030 and Fall 2030 internships.",
+    ) == ()
 
 
 @pytest.mark.parametrize(

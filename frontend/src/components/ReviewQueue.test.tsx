@@ -55,6 +55,33 @@ afterEach(() => {
 })
 
 describe('classification review flow', () => {
+  it('explains why conflicting internship periods need review', async () => {
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      if (String(input) === '/api/classifications/review') {
+        return jsonResponse({
+          classifications: [
+            reviewItem({
+              review_reasons: ['conflicting_internship_periods'],
+            }),
+          ],
+        })
+      }
+      if (String(input).endsWith('/preview')) {
+        return previewResponse()
+      }
+      throw new Error(`Unexpected request: ${String(input)}`)
+    })
+    vi.stubGlobal('fetch', fetchMock)
+
+    render(<ReviewQueue />)
+
+    expect(
+      await screen.findByText(
+        'Conflicting internship periods require review.',
+      ),
+    ).toBeTruthy()
+  })
+
   it('previews a message and saves a human correction to remove it from the queue', async () => {
     const fetchMock = vi.fn(
       async (input: RequestInfo | URL, init?: RequestInit) => {

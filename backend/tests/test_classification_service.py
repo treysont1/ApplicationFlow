@@ -113,6 +113,29 @@ def test_classifies_transient_text_and_persists_normalized_result(
     assert result["human_correction"] is None
 
 
+def test_conflicting_periods_require_review_despite_high_model_confidence(
+    classification_context: tuple[sessionmaker[Session], uuid.UUID, uuid.UUID],
+) -> None:
+    session_factory, user_id, email_id = classification_context
+    classifier = FakeClassifier(
+        [_extraction(internship_period="Fall 2030", confidence=0.95)]
+    )
+    service = ClassificationService(session_factory, classifier)
+
+    result = service.classify_email(
+        user_id,
+        email_id,
+        (
+            '{"body":"Your profile lists Summer 2030, but this invitation '
+            'is for Fall 2030."}'
+        ),
+    )
+
+    assert result["review_status"] == "review_required"
+    assert result["review_reasons"] == ["conflicting_internship_periods"]
+    assert result["ai_result"]["internship_period"] == "Fall 2030"
+
+
 @pytest.mark.parametrize(
     "result",
     [
