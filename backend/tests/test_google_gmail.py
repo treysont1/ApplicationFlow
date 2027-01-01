@@ -111,6 +111,35 @@ def test_get_profile_email_uses_gmail_adapter(
     ]
 
 
+def test_gmail_adapter_reuses_service_for_multiple_requests(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    calls: list[tuple[str, dict[str, Any]]] = []
+    service = FakeService(
+        FakeUsers(
+            FakeMessages({"messages": []}, calls),
+            {"emailAddress": "user@example.com"},
+            calls,
+        )
+    )
+    builds: list[tuple[tuple[object, ...], dict[str, object]]] = []
+
+    def build_service(*args: object, **kwargs: object) -> FakeService:
+        builds.append((args, kwargs))
+        return service
+
+    monkeypatch.setattr(
+        "app.integrations.google.gmail.build",
+        build_service,
+    )
+    adapter = GmailAdapter(credentials=Credentials(token="unused"))
+
+    assert adapter.get_profile_email() == "user@example.com"
+    assert adapter.list_messages("newer_than:6m").message_ids == ()
+    assert len(builds) == 1
+    assert len(calls) == 2
+
+
 def test_list_messages_includes_spam_and_returns_page_token(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

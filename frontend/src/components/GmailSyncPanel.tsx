@@ -1,6 +1,37 @@
 import { useCallback, useEffect, useState, type FormEvent } from 'react'
 import './GmailSyncPanel.css'
 
+type SyncPerformanceMetrics = {
+  gmail_metadata_list_attempts: number
+  gmail_metadata_list_duration_ms: number
+  gmail_candidate_list_attempts: number
+  gmail_candidate_list_duration_ms: number
+  gmail_metadata_attempts: number
+  gmail_metadata_duration_ms: number
+  gmail_content_attempts: number
+  gmail_content_duration_ms: number
+  stored_metadata_lookup_calls: number
+  stored_metadata_lookup_duration_ms: number
+  stored_metadata_reuses: number
+  candidate_messages_checked: number
+  prefilter_matches: number
+  prefilter_duration_ms: number
+  classifier_runs: number
+  classifier_duration_ms: number
+  classifier_inference_samples: number
+  classifier_prompt_tokens: number
+  classifier_prompt_tokens_processed: number
+  classifier_cached_prompt_tokens: number
+  classifier_prompt_prefill_duration_ms: number
+  classifier_prompt_cache_build_duration_ms: number
+  classifier_generation_tokens: number
+  classifier_generation_duration_ms: number
+  classifier_peak_memory_mb_max: number
+  gmail_failed_attempts: number
+  gmail_retries: number
+  gmail_retry_sleep_ms: number
+}
+
 type SyncRun = {
   requested_start_at: string
   requested_end_at: string
@@ -21,6 +52,7 @@ type SyncRun = {
   messages_skipped: number
   messages_failed: number
   error_categories: string[]
+  performance_metrics: SyncPerformanceMetrics
 }
 
 type GmailConnectionStatus = 'connected' | 'reauthorization_required' | null
@@ -46,6 +78,48 @@ class ApiError extends Error {
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null
+}
+
+function isSyncPerformanceMetrics(
+  value: unknown,
+): value is SyncPerformanceMetrics {
+  return (
+    isRecord(value) &&
+    Number.isInteger(value.gmail_metadata_list_attempts) &&
+    Number.isInteger(value.gmail_metadata_list_duration_ms) &&
+    Number.isInteger(value.gmail_candidate_list_attempts) &&
+    Number.isInteger(value.gmail_candidate_list_duration_ms) &&
+    Number.isInteger(value.gmail_metadata_attempts) &&
+    Number.isInteger(value.gmail_metadata_duration_ms) &&
+    Number.isInteger(value.gmail_content_attempts) &&
+    Number.isInteger(value.gmail_content_duration_ms) &&
+    Number.isInteger(value.stored_metadata_lookup_calls) &&
+    Number.isInteger(value.stored_metadata_lookup_duration_ms) &&
+    Number.isInteger(value.stored_metadata_reuses) &&
+    Number.isInteger(value.candidate_messages_checked) &&
+    Number.isInteger(value.prefilter_matches) &&
+    Number.isInteger(value.prefilter_duration_ms) &&
+    Number.isInteger(value.classifier_runs) &&
+    Number.isInteger(value.classifier_duration_ms) &&
+    Number.isInteger(value.classifier_inference_samples) &&
+    Number.isInteger(value.classifier_prompt_tokens) &&
+    Number.isInteger(value.classifier_prompt_tokens_processed) &&
+    Number.isInteger(value.classifier_cached_prompt_tokens) &&
+    Number.isInteger(value.classifier_prompt_prefill_duration_ms) &&
+    Number.isInteger(value.classifier_prompt_cache_build_duration_ms) &&
+    Number.isInteger(value.classifier_generation_tokens) &&
+    Number.isInteger(value.classifier_generation_duration_ms) &&
+    Number.isInteger(value.classifier_peak_memory_mb_max) &&
+    Number.isInteger(value.gmail_failed_attempts) &&
+    Number.isInteger(value.gmail_retries) &&
+    Number.isInteger(value.gmail_retry_sleep_ms) &&
+    Object.values(value).every(
+      (metric) =>
+        typeof metric === 'number' &&
+        Number.isInteger(metric) &&
+        metric >= 0,
+    )
+  )
 }
 
 function isSyncRun(value: unknown): value is SyncRun {
@@ -80,7 +154,8 @@ function isSyncRun(value: unknown): value is SyncRun {
     Number.isInteger(value.messages_skipped) &&
     Number.isInteger(value.messages_failed) &&
     Array.isArray(value.error_categories) &&
-    value.error_categories.every((category) => typeof category === 'string')
+    value.error_categories.every((category) => typeof category === 'string') &&
+    isSyncPerformanceMetrics(value.performance_metrics)
   )
 }
 
@@ -220,6 +295,12 @@ function coveragePercent(
       Math.floor(((coveredTime - startTime) / (endTime - startTime)) * 100),
     ),
   )
+}
+
+function formatDuration(milliseconds: number): string {
+  return milliseconds < 1000
+    ? `${milliseconds} ms`
+    : `${(milliseconds / 1000).toFixed(1)} s`
 }
 
 function syncFailureMessage(
@@ -592,6 +673,136 @@ export default function GmailSyncPanel({
                 {displayedSyncRun.messages_duplicate} duplicates ·{' '}
                 {displayedSyncRun.messages_failed} failed
               </p>
+              <details className="sync-performance">
+                <summary>Performance details</summary>
+                <p className="sync-muted">
+                  Aggregate timings and counts only; message IDs and content
+                  are not recorded.
+                </p>
+                <dl>
+                  <div>
+                    <dt>Gmail metadata search</dt>
+                    <dd>
+                      {displayedSyncRun.performance_metrics.gmail_metadata_list_attempts}{' '}
+                      attempts ·{' '}
+                      {formatDuration(
+                        displayedSyncRun.performance_metrics.gmail_metadata_list_duration_ms,
+                      )}
+                    </dd>
+                  </div>
+                  <div>
+                    <dt>Candidate Gmail search</dt>
+                    <dd>
+                      {displayedSyncRun.performance_metrics.gmail_candidate_list_attempts}{' '}
+                      attempts ·{' '}
+                      {formatDuration(
+                        displayedSyncRun.performance_metrics.gmail_candidate_list_duration_ms,
+                      )}
+                    </dd>
+                  </div>
+                  <div>
+                    <dt>Gmail metadata</dt>
+                    <dd>
+                      {displayedSyncRun.performance_metrics.gmail_metadata_attempts}{' '}
+                      attempts ·{' '}
+                      {formatDuration(
+                        displayedSyncRun.performance_metrics.gmail_metadata_duration_ms,
+                      )}{' '}
+                      ·{' '}
+                      {displayedSyncRun.performance_metrics.stored_metadata_lookup_calls}{' '}
+                      SQLite lookup{' '}
+                      {displayedSyncRun.performance_metrics.stored_metadata_lookup_calls ===
+                      1
+                        ? 'batch'
+                        : 'batches'}{' '}
+                      ·{' '}
+                      {formatDuration(
+                        displayedSyncRun.performance_metrics.stored_metadata_lookup_duration_ms,
+                      )}{' '}
+                      lookup time ·{' '}
+                      {displayedSyncRun.performance_metrics.stored_metadata_reuses}{' '}
+                      stored timestamps reused
+                    </dd>
+                  </div>
+                  <div>
+                    <dt>Candidate content</dt>
+                    <dd>
+                      {displayedSyncRun.performance_metrics.gmail_content_attempts}{' '}
+                      attempts ·{' '}
+                      {formatDuration(
+                        displayedSyncRun.performance_metrics.gmail_content_duration_ms,
+                      )}{' '}
+                      ·{' '}
+                      {displayedSyncRun.performance_metrics.candidate_messages_checked}{' '}
+                      checked ·{' '}
+                      {displayedSyncRun.performance_metrics.prefilter_matches}{' '}
+                      matched ·{' '}
+                      {formatDuration(
+                        displayedSyncRun.performance_metrics.prefilter_duration_ms,
+                      )}{' '}
+                      filter time
+                    </dd>
+                  </div>
+                  <div>
+                    <dt>Classifier</dt>
+                    <dd>
+                      {displayedSyncRun.performance_metrics.classifier_runs}{' '}
+                      {displayedSyncRun.performance_metrics.classifier_runs ===
+                      1
+                        ? 'run'
+                        : 'runs'}{' '}
+                      ·{' '}
+                      {formatDuration(
+                        displayedSyncRun.performance_metrics.classifier_duration_ms,
+                      )}{' '}
+                      · {displayedSyncRun.performance_metrics.classifier_inference_samples}{' '}
+                      measured ·{' '}
+                      {displayedSyncRun.performance_metrics.classifier_prompt_tokens}{' '}
+                      prompt tokens (
+                      {displayedSyncRun.performance_metrics
+                        .classifier_prompt_tokens_processed}{' '}
+                      processed,{' '}
+                      {displayedSyncRun.performance_metrics
+                        .classifier_cached_prompt_tokens}{' '}
+                      cached) in{' '}
+                      {formatDuration(
+                        displayedSyncRun.performance_metrics
+                          .classifier_prompt_prefill_duration_ms,
+                      )}{' '}
+                      prefill ·{' '}
+                      {formatDuration(
+                        displayedSyncRun.performance_metrics
+                          .classifier_prompt_cache_build_duration_ms,
+                      )}{' '}
+                      cache setup ·{' '}
+                      {displayedSyncRun.performance_metrics
+                        .classifier_generation_tokens}{' '}
+                      output tokens in{' '}
+                      {formatDuration(
+                        displayedSyncRun.performance_metrics
+                          .classifier_generation_duration_ms,
+                      )}{' '}
+                      generation · max{' '}
+                      {displayedSyncRun.performance_metrics
+                        .classifier_peak_memory_mb_max}{' '}
+                      MB
+                    </dd>
+                  </div>
+                  <div>
+                    <dt>Gmail retries</dt>
+                    <dd>
+                      {displayedSyncRun.performance_metrics.gmail_failed_attempts}{' '}
+                      failed attempts ·{' '}
+                      {displayedSyncRun.performance_metrics.gmail_retries}{' '}
+                      retries ·{' '}
+                      {formatDuration(
+                        displayedSyncRun.performance_metrics.gmail_retry_sleep_ms,
+                      )}{' '}
+                      backoff
+                    </dd>
+                  </div>
+                </dl>
+              </details>
               {(displayedSyncRun.status === 'partial' ||
                 displayedSyncRun.status === 'failed') && (
                 <p className="feedback-message" role="alert">

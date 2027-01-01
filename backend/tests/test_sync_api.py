@@ -249,6 +249,9 @@ def test_cancel_sync_requests_cancellation_for_the_signed_in_users_run(
     assert response.headers["Cache-Control"] == "no-store"
     assert response.json["sync_run"]["status"] == "running"
     assert response.json["sync_run"]["cancel_requested"] is True
+    assert response.json["sync_run"]["performance_metrics"][
+        "gmail_metadata_list_attempts"
+    ] == 0
     with session_factory() as db:
         run = db.scalar(select(SyncRun))
     assert run is not None

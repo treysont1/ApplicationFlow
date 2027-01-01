@@ -121,6 +121,7 @@ def _install_fake_google(
     pages: dict[str | None, GmailMessagePage],
     metadata: dict[str, GmailMessageMetadata | GmailAPIError],
     calls: list[tuple[str, str | None]],
+    metadata_calls: list[str] | None = None,
 ) -> type[GmailAdapter]:
     monkeypatch.setattr(
         "app.services.gmail_sync.TokenLifecycleService.get_fresh_credentials",
@@ -140,6 +141,8 @@ def _install_fake_google(
             return pages[page_token]
 
         def get_message_metadata(self, message_id: str) -> GmailMessageMetadata:
+            if metadata_calls is not None:
+                metadata_calls.append(message_id)
             result = metadata[message_id]
             if isinstance(result, GmailAPIError):
                 raise result
@@ -166,6 +169,7 @@ def test_sync_paginates_filters_exact_utc_window_and_deduplicates(
     session_factory, token_cipher, user_id = sync_context
     now = datetime(2026, 12, 22, 12, 0, tzinfo=UTC)
     calls: list[tuple[str, str | None]] = []
+    metadata_calls: list[str] = []
     _install_fake_google(
         monkeypatch,
         pages={
@@ -187,6 +191,7 @@ def test_sync_paginates_filters_exact_utc_window_and_deduplicates(
             ),
         },
         calls=calls,
+        metadata_calls=metadata_calls,
     )
     service = GmailSyncService(
         session_factory,
@@ -207,6 +212,8 @@ def test_sync_paginates_filters_exact_utc_window_and_deduplicates(
     assert first_run["messages_inserted"] == 2
     assert first_run["messages_duplicate"] == 1
     assert first_run["messages_skipped"] == 1
+    assert first_run["performance_metrics"]["gmail_metadata_attempts"] == 3
+    assert first_run["performance_metrics"]["stored_metadata_reuses"] == 1
     assert calls[0][1] is None
     assert calls[1][1] == "next-page"
     expected_start = datetime(2026, 6, 22, 12, 0, tzinfo=UTC)
@@ -221,6 +228,10 @@ def test_sync_paginates_filters_exact_utc_window_and_deduplicates(
     assert repeated_run["status"] == "completed"
     assert repeated_run["messages_inserted"] == 0
     assert repeated_run["messages_duplicate"] == 3
+    assert repeated_run["performance_metrics"]["gmail_metadata_attempts"] == 1
+    assert repeated_run["performance_metrics"]["stored_metadata_reuses"] == 3
+    assert metadata_calls.count("in-range-1") == 1
+    assert metadata_calls.count("in-range-2") == 1
     with session_factory() as db:
         emails = db.scalars(select(Email).order_by(Email.gmail_message_id)).all()
         sync_run = db.get(SyncRun, emails[0].oauth_account_id)
@@ -613,6 +624,11 @@ def test_sync_retries_transient_calls_and_reports_per_message_failures(
     assert result["status"] == "partial"
     assert result["messages_failed"] == 1
     assert result["error_categories"] == ["gmail_permission_denied"]
+    assert result["performance_metrics"]["gmail_metadata_list_attempts"] == 3
+    assert result["performance_metrics"]["gmail_metadata_attempts"] == 1
+    assert result["performance_metrics"]["gmail_retries"] == 2
+    assert result["performance_metrics"]["gmail_failed_attempts"] == 3
+    assert result["performance_metrics"]["gmail_retry_sleep_ms"] < 1500
 
 
 def test_sync_classifies_only_keyword_candidates_and_skips_already_classified(
@@ -667,6 +683,18 @@ def test_sync_classifies_only_keyword_candidates_and_skips_already_classified(
                 "confidence": 0.99,
             }
 
+        def pop_inference_metrics(self) -> dict[str, int]:
+            return {
+                "prompt_tokens": 120,
+                "prompt_tokens_processed": 100,
+                "cached_prompt_tokens": 20,
+                "prompt_prefill_duration_ms": 2000,
+                "prompt_cache_build_duration_ms": 15,
+                "generation_tokens": 20,
+                "generation_duration_ms": 1000,
+                "peak_memory_mb": 3200,
+            }
+
     monkeypatch.setattr(
         "app.services.gmail_sync.TokenLifecycleService.get_fresh_credentials",
         lambda self, actual_user_id: Credentials(token="access-token"),
@@ -692,8 +720,39 @@ def test_sync_classifies_only_keyword_candidates_and_skips_already_classified(
 
     assert first_run["status"] == "completed"
     assert first_run["messages_inserted"] == 2
+    assert first_run["performance_metrics"]["classifier_runs"] == 1
+    assert first_run["performance_metrics"]["gmail_content_attempts"] == 1
+    assert first_run["performance_metrics"]["candidate_messages_checked"] == 1
+    assert first_run["performance_metrics"]["prefilter_matches"] == 1
+    assert first_run["performance_metrics"]["classifier_inference_samples"] == 1
+    assert first_run["performance_metrics"]["classifier_prompt_tokens"] == 120
+    assert (
+        first_run["performance_metrics"]["classifier_prompt_tokens_processed"]
+        == 100
+    )
+    assert (
+        first_run["performance_metrics"]["classifier_cached_prompt_tokens"] == 20
+    )
+    assert (
+        first_run["performance_metrics"]["classifier_prompt_prefill_duration_ms"]
+        == 2000
+    )
+    assert (
+        first_run["performance_metrics"]["classifier_prompt_cache_build_duration_ms"]
+        == 15
+    )
+    assert first_run["performance_metrics"]["classifier_generation_tokens"] == 20
+    assert (
+        first_run["performance_metrics"]["classifier_generation_duration_ms"]
+        == 1000
+    )
+    assert (
+        first_run["performance_metrics"]["classifier_peak_memory_mb_max"] == 3200
+    )
     assert second_run["status"] == "completed"
     assert second_run["messages_duplicate"] == 2
+    assert second_run["performance_metrics"]["stored_metadata_reuses"] == 2
+    assert second_run["performance_metrics"]["classifier_runs"] == 0
     assert len(query_calls) == 4
     assert "{" not in query_calls[0]
     assert "{application" in query_calls[1]

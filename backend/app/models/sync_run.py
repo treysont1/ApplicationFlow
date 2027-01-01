@@ -21,6 +21,39 @@ if TYPE_CHECKING:
     from app.models.oauth_account import OAuthAccount
 
 
+def empty_performance_metrics() -> dict[str, int]:
+    return {
+        "gmail_metadata_list_attempts": 0,
+        "gmail_metadata_list_duration_ms": 0,
+        "gmail_candidate_list_attempts": 0,
+        "gmail_candidate_list_duration_ms": 0,
+        "gmail_metadata_attempts": 0,
+        "gmail_metadata_duration_ms": 0,
+        "gmail_content_attempts": 0,
+        "gmail_content_duration_ms": 0,
+        "stored_metadata_lookup_calls": 0,
+        "stored_metadata_lookup_duration_ms": 0,
+        "stored_metadata_reuses": 0,
+        "candidate_messages_checked": 0,
+        "prefilter_matches": 0,
+        "prefilter_duration_ms": 0,
+        "classifier_runs": 0,
+        "classifier_duration_ms": 0,
+        "classifier_inference_samples": 0,
+        "classifier_prompt_tokens": 0,
+        "classifier_prompt_tokens_processed": 0,
+        "classifier_cached_prompt_tokens": 0,
+        "classifier_prompt_prefill_duration_ms": 0,
+        "classifier_prompt_cache_build_duration_ms": 0,
+        "classifier_generation_tokens": 0,
+        "classifier_generation_duration_ms": 0,
+        "classifier_peak_memory_mb_max": 0,
+        "gmail_failed_attempts": 0,
+        "gmail_retries": 0,
+        "gmail_retry_sleep_ms": 0,
+    }
+
+
 class SyncRun(Base):
     __tablename__ = "sync_runs"
     __table_args__ = (
@@ -90,10 +123,18 @@ class SyncRun(Base):
     messages_skipped: Mapped[int] = mapped_column(Integer, nullable=False, default=0, server_default="0")
     messages_failed: Mapped[int] = mapped_column(Integer, nullable=False, default=0, server_default="0")
     error_categories: Mapped[list[str]] = mapped_column(JSON, nullable=False, default=list)
+    performance_metrics: Mapped[dict[str, int]] = mapped_column(
+        JSON,
+        nullable=False,
+        default=empty_performance_metrics,
+    )
 
     oauth_account: Mapped["OAuthAccount"] = relationship(back_populates="sync_run")
 
     def to_public_dict(self) -> dict[str, object]:
+        performance_metrics = empty_performance_metrics()
+        performance_metrics.update(self.performance_metrics or {})
+
         def utc_isoformat(value: datetime) -> str:
             if value.tzinfo is None:
                 value = value.replace(tzinfo=UTC)
@@ -139,4 +180,5 @@ class SyncRun(Base):
             "messages_skipped": self.messages_skipped,
             "messages_failed": self.messages_failed,
             "error_categories": list(self.error_categories),
+            "performance_metrics": performance_metrics,
         }

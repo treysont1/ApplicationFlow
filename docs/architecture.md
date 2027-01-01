@@ -70,7 +70,7 @@ change.
 5. Run a separate high-recall Gmail keyword query over the same date windows. Retrieve full content only for unclassified matches, parse text transiently, and skip attachment content. Fetch content again only on demand when a user opens a review preview.
 6. Classify candidates locally during manual sync. Do not persist message bodies; all model results currently require human review. The recruiting-keyword filter bounds which messages reach classification, so the review queue is not a guarantee that every message in the lookback was classified.
 7. Allow cancellation through an authenticated API request. Cancellation is cooperative at safe checkpoints, preserves completed metadata and classifications, and records a terminal `cancelled` state.
-8. Report synchronization failures explicitly and allow a safe retry. Persist progress after metadata pages, date windows, and classification writes; a later manual request may recover a run only after more than 60 minutes without progress. A run generation fences writes from any superseded worker.
+8. Report synchronization failures explicitly and allow a safe retry. Persist progress after metadata pages, date windows, and classification writes; a later manual request may recover a run only after more than 60 minutes without progress. A run generation fences writes from any superseded worker. Expose aggregate, privacy-safe timings and counters for Gmail calls, stored metadata reuse, prefilter results, classifier inference, and retry backoff; do not retain message IDs or content in these metrics.
 
 Repeated or overlapping synchronization must not create duplicate email records, classifications, application links, or events.
 

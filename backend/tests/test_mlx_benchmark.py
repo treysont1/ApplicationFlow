@@ -1,7 +1,35 @@
 import json
 from pathlib import Path
 
-from evaluation.benchmark_mlx import _load_cases, parse_model_output, score_case
+from evaluation.benchmark_mlx import (
+    COMPACT_SYSTEM_PROMPT,
+    _build_prompt,
+    _load_cases,
+    _prepare_message,
+    _summarize,
+    parse_model_output,
+    score_case,
+)
+
+
+class FakeTokenizer:
+    def apply_chat_template(
+        self,
+        messages: list[dict[str, str]],
+        **kwargs: object,
+    ) -> str:
+        return "\n".join(message["content"] for message in messages)
+
+    def encode(
+        self,
+        text: str,
+        *,
+        add_special_tokens: bool,
+    ) -> list[str]:
+        return text.split()
+
+    def decode(self, tokens: list[str]) -> str:
+        return " ".join(tokens)
 
 
 def test_benchmark_loads_the_selected_dataset(tmp_path: Path) -> None:
@@ -18,6 +46,136 @@ def test_parse_model_output_rejects_non_json_wrappers() -> None:
     assert result is None
     assert error is not None
     assert error.startswith("invalid_json:")
+
+
+def test_benchmark_prompt_variants_keep_the_same_email_payload() -> None:
+    tokenizer = FakeTokenizer()
+    message = {
+        "sender": "Recruiting",
+        "subject": "Interview invitation",
+        "body": "Schedule an interview.",
+    }
+
+    full_prompt = _build_prompt(tokenizer, message)
+    compact_prompt = _build_prompt(
+        tokenizer,
+        message,
+        prompt_variant="compact",
+    )
+
+    serialized_message = json.dumps(message, ensure_ascii=False)
+    assert serialized_message in full_prompt
+    assert serialized_message in compact_prompt
+    assert "Return exactly one JSON object" in full_prompt
+    assert COMPACT_SYSTEM_PROMPT in compact_prompt
+
+
+def test_body_token_limit_trims_only_the_body_and_preserves_original() -> None:
+    tokenizer = FakeTokenizer()
+    message = {
+        "sender": "Recruiting",
+        "subject": "Interview invitation",
+        "body": "latest update older quoted details should be omitted",
+    }
+
+    trimmed, was_truncated = _prepare_message(tokenizer, message, 3)
+
+    assert was_truncated
+    assert trimmed["sender"] == message["sender"]
+    assert trimmed["subject"] == message["subject"]
+    assert trimmed["body"] == "latest update older\n[older quoted history truncated]"
+    assert message["body"] == "latest update older quoted details should be omitted"
+
+
+def test_quote_aware_trimming_removes_only_trailing_quoted_history() -> None:
+    tokenizer = FakeTokenizer()
+    message = {
+        "sender": "Recruiting",
+        "subject": "Interview invitation",
+        "body": (
+            "Please schedule your second interview.\n\n"
+            "On Monday, recruiter@example.com wrote:\n"
+            "> Your application was received.\n"
+            "> We will review it."
+        ),
+    }
+
+    trimmed, was_truncated = _prepare_message(
+        tokenizer,
+        message,
+        None,
+        quote_aware=True,
+    )
+
+    assert was_truncated
+    assert trimmed["body"] == "Please schedule your second interview."
+    assert message["body"].endswith("> We will review it.")
+
+
+def test_quote_aware_trimming_preserves_bottom_posted_latest_update() -> None:
+    tokenizer = FakeTokenizer()
+    message = {
+        "sender": "Recruiting",
+        "subject": "Application update",
+        "body": (
+            "> The application was received.\n"
+            "> The assessment is ready.\n\n"
+            "Latest reply: the hiring team is reviewing the application."
+        ),
+    }
+
+    trimmed, was_truncated = _prepare_message(
+        tokenizer,
+        message,
+        None,
+        quote_aware=True,
+    )
+
+    assert not was_truncated
+    assert trimmed is message
+
+
+def test_benchmark_summary_reports_token_reduction() -> None:
+    case = {
+        "id": "unrelated",
+        "category": "non_recruiting",
+        "expected_decision": "non_recruiting",
+        "expected_review_reasons": [],
+        "expected": {
+            "is_recruiting_related": False,
+            "company": None,
+            "role": None,
+            "internship_period": None,
+            "event_type": None,
+            "interview_round": None,
+        },
+    }
+    output = (
+        '{"is_recruiting_related":false,"company":null,"role":null,'
+        '"internship_period":null,"event_type":null,"interview_round":null,'
+        '"confidence":0.9}'
+    )
+    result = score_case(case, output, 0.1)
+    result.update(
+        {
+            "prompt_tokens": 120,
+            "email_payload_tokens": 50,
+            "body_tokens": 30,
+            "original_body_tokens": 100,
+            "output_tokens": 20,
+            "body_truncated": True,
+            "prompt_tps": 300.0,
+            "generation_tps": 40.0,
+        }
+    )
+
+    summary = _summarize([result])
+
+    assert summary["body_truncated_cases"] == 1
+    assert summary["total_original_body_tokens"] == 100
+    assert summary["body_token_reduction_percent"] == 70.0
+    assert summary["total_prompt_tokens"] == 120
+    assert summary["total_output_tokens"] == 20
 
 
 def test_field_based_decision_does_not_treat_confidence_as_gold() -> None:

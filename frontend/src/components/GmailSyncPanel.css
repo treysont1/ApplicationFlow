@@ -81,6 +81,42 @@
   font-size: 0.9rem;
 }
 
+.sync-performance {
+  margin-top: 0.75rem;
+  color: #46564d;
+  font-size: 0.9rem;
+}
+
+.sync-performance summary {
+  cursor: pointer;
+  font-weight: 650;
+}
+
+.sync-performance .sync-muted {
+  margin: 0.5rem 0;
+  font-size: 0.85rem;
+}
+
+.sync-performance dl {
+  display: grid;
+  gap: 0.4rem;
+  margin: 0;
+}
+
+.sync-performance dl div {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.25rem 0.5rem;
+}
+
+.sync-performance dt {
+  font-weight: 650;
+}
+
+.sync-performance dd {
+  margin: 0;
+}
+
 .sync-progress-list {
   display: grid;
   gap: 0.9rem;

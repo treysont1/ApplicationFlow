@@ -90,9 +90,19 @@ Suggested attributes:
 - whether cancellation was requested
 - internal run generation used to reject writes from a superseded worker
 - aggregate page, found, inserted, duplicate, skipped, and failed counts
+- aggregate Gmail request, local prefilter, classifier, and retry timings and counts
 - sanitized error categories only
 
 Each phase scans consecutive seven-day windows. A coverage-through timestamp advances only after a window's Gmail pagination completes, so it represents calendar-range coverage rather than an estimate based on page or message counts. Cancellation is cooperative: already committed pages and classifications are preserved, and the worker records a terminal `cancelled` status at its next safe checkpoint.
+
+`performance_metrics` contains cumulative, privacy-safe integer counters and
+durations for Gmail list/metadata/content attempts, reuse of stored timestamps,
+candidate prefilter checks, matches and duration, classifier calls, and Gmail
+failures/retry backoff. For classifiers that report phase measurements, it also
+contains aggregate logical, processed, and cached prompt-token counts, cache
+setup and derived prompt-prefill/generation durations, output-token counts, and
+maximum reported model memory. It contains no message IDs, queries, provider
+payloads, or email content.
 
 The progress timestamp supports recovery from a process interruption: a later manual sync may replace a `running` summary only when its latest progress is more than 60 minutes old. Existing summaries are backfilled from their start timestamp when this field is added.
 

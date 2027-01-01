@@ -271,16 +271,18 @@ def _is_rate_limited(error: HttpError) -> bool:
 class GmailAdapter:
     def __init__(self, credentials: Credentials) -> None:
         self._credentials = credentials
+        self._service: Any | None = None
 
     def _execute(self, operation: Callable[[Any], object]) -> object:
         try:
-            service = build(
-                "gmail",
-                "v1",
-                credentials=self._credentials,
-                cache_discovery=False,
-            )
-            return operation(service)
+            if self._service is None:
+                self._service = build(
+                    "gmail",
+                    "v1",
+                    credentials=self._credentials,
+                    cache_discovery=False,
+                )
+            return operation(self._service)
         except HttpError as error:
             response_status = getattr(error.resp, "status", None)
             status_code = (
